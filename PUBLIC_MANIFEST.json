@@ -68,7 +68,7 @@
     },
     {
       "path": "banana_mv/film35.py",
-      "sha256": "a4d07f326d9acee2cb483bcb916ddbb9ea25dbc6bfbea91f156644d7ffc5b25a"
+      "sha256": "4b8e53580c1921ddde8c14804a5aeeb8878d54370f4e72a6135846d325b89f79"
     },
     {
       "path": "banana_mv/film_act.py",
@@ -188,7 +188,7 @@
     },
     {
       "path": "banana_mv/web/index.html",
-      "sha256": "395eaa85f47f0d628f29b45a3fc91b62fa91efeb61e63ece69e244db84849b5a"
+      "sha256": "fd80c6c67d217a8ad4521cd3404f3b5a8cff51868675003b2cbb5fbffcdbfb82"
     },
     {
       "path": "banana_mv/web/kitchen.js",
@@ -252,7 +252,7 @@
     },
     {
       "path": "tests/check_ui.cjs",
-      "sha256": "0d019eab8d00749cb0f1794201277a29d1dead65ba9673306c565d1fdfd67a54"
+      "sha256": "38c016fd6d84f435beefd87173675b59c19c9a29a17a450bdea5527b8000975c"
     },
     {
       "path": "tests/fixtures/regressions/director_plan_repetition_and_missing_finale.json",
