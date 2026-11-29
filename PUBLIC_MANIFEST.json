@@ -68,7 +68,7 @@
     },
     {
       "path": "banana_mv/film35.py",
-      "sha256": "a4d07f326d9acee2cb483bcb916ddbb9ea25dbc6bfbea91f156644d7ffc5b25a"
+      "sha256": "4b8e53580c1921ddde8c14804a5aeeb8878d54370f4e72a6135846d325b89f79"
     },
     {
       "path": "banana_mv/film_act.py",
@@ -188,7 +188,7 @@
     },
     {
       "path": "banana_mv/web/index.html",
-      "sha256": "395eaa85f47f0d628f29b45a3fc91b62fa91efeb61e63ece69e244db84849b5a"
+      "sha256": "b0fb618fb53bea794607d7e203b463a3c7eb8d27151bdcb5cb0b21835314964e"
     },
     {
       "path": "banana_mv/web/kitchen.js",

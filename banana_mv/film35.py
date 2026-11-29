@@ -48,7 +48,7 @@ def load():
 def options(cfg):
     """Defaults mirror the MV 35B settings; cfg['film35'] may override them."""
     thinking = bool(cfg['rewriter'].get('thinking'))
-    o = {'ctx': 32768 if thinking else 16384, 'moe': 29, 'kv': 'q8_0', 'mtp': True,
+    o = {'ctx': 32768 if thinking else 16384, 'moe': 30, 'kv': 'q8_0', 'mtp': True,
          'max_tokens': 16384 if thinking else 4096,
          'reasoning_budget': 4096 if thinking else -1}
     o.update(cfg.get('film35', {}))
