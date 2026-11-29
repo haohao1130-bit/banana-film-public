@@ -14,6 +14,7 @@ from pathlib import Path
 
 from banana_mv.comfy import comfy, queue_prompt, history_entry, execution_error, comfy_download, wait_prompt
 from banana_mv.core import probe
+from banana_mv import film35
 
 ROOT = Path(__file__).resolve().parents[1]
 # Legacy environment is accepted only to keep existing local launchers/data usable.
@@ -29,7 +30,7 @@ DEFAULTS = {
     'guides': {'ref': str(ROOT/'guides/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md')},
     'free_after_rewrite': True,
     'rewriter': {'model': 'minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors',
-                 'thinking': False, 'mtp': 'auto', 'max_length': 8192,
+                 'thinking': False, 'engine': 'auto', 'mtp': 'auto', 'max_length': 8192,
                  'temperature': 0.7, 'top_p': 0.8, 'top_k': 20},
 }
 
@@ -231,7 +232,19 @@ def _after_thinking(text):
     return text
 
 
+def use_35b(cfg):
+    """auto: thinking on and the BANANA35B lab installed → 35B; otherwise the 9B graph."""
+    engine = cfg['rewriter'].get('engine', 'auto')
+    if engine == '9b':
+        return False
+    if engine == '35b':
+        return True
+    return bool(cfg['rewriter'].get('thinking')) and film35.installed()
+
+
 def rewrite_local(cfg, system, parts, job_id):
+    if use_35b(cfg):
+        return film35.rewrite(cfg, system, parts, job_id)
     text, thinking, prompt_id = _rewrite_once(cfg, system, parts, job_id)
     text = _after_thinking(text)
     if text:
