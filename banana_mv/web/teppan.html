@@ -100,6 +100,7 @@
         <progress id="progress" aria-label="本次片段完成進度" hidden></progress>
       </div>
       <div class="head-actions">
+        <span id="build-info" class="build-info" title="版本未知" aria-label="目前程式版本">版本 unknown</span>
         <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
         <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
         <button id="restart-kitchen" type="button" class="chip" hidden title="重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌">↻ 重啟丹爐</button>
@@ -306,5 +307,13 @@ BGM：溫柔鋼琴。</pre>
       <button id="save-preset" type="button" class="btn primary">存成新組合</button>
     </div>
   </section>
+<script>
+// Show which commit this page is served from (same source as the MV page).
+fetch('api/health',{cache:'no-store'}).then(r=>r.json()).then(h=>{
+  const v=h.version||{};const el=document.getElementById('build-info');
+  const branch=v.branch||'unknown',commit=v.commit||'unknown';
+  el.textContent=branch+' · '+commit;el.title='Git 分支：'+branch+' | Commit：'+commit;
+}).catch(()=>{});
+</script>
 </body>
 </html>

@@ -246,3 +246,5 @@ a.btn.primary { color: var(--ink); }
 .raw-dish { font-size: 2.6rem; line-height: 1; filter: saturate(1.2); animation: wobble 1.6s ease-in-out infinite; display: inline-block; }
 @keyframes wobble { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
 @media (prefers-reduced-motion: reduce) { .raw-dish { animation: none; } }
+
+.build-info{font-size:11px;color:#a6afb4;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;align-self:center}
