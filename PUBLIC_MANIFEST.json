@@ -92,7 +92,7 @@
     },
     {
       "path": "banana_mv/film_server.py",
-      "sha256": "127b3b7f4fe559bbbcc3cb15438153f51c06f533ce6e0bd9a369c92aee641640"
+      "sha256": "dbdcba19d16c96cc40ae76763a85dd9dae2cf3bcb9a4182795e9a9e933e83478"
     },
     {
       "path": "banana_mv/h3_prompt.py",
@@ -192,11 +192,11 @@
     },
     {
       "path": "banana_mv/web/teppan.css",
-      "sha256": "6c25c30a6d27ddf0b8568694d8b1f666c12d1fd31379810972b038b1e8be0d78"
+      "sha256": "9308f5fbd927b369e977ee8196d205063c3c1db63f7f4c116064d809b9be75bd"
     },
     {
       "path": "banana_mv/web/teppan.html",
-      "sha256": "ad35f5de40f55f3287c8d9c6baccbce4ddf629a31eef8dc3640de6c6300f3c39"
+      "sha256": "111bcb0e6a1519011f3f41bcc68886de043c7b3488bb216c65c63899c36c42e5"
     },
     {
       "path": "banana_mv/web/teppan.js",

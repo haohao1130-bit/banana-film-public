@@ -7,6 +7,7 @@ os.environ.setdefault('BANANA_DATA','/content/banana_film_data')
 os.environ.setdefault('BANANA_PORT','8191')
 
 import json
+import subprocess
 import urllib.parse
 from http.server import ThreadingHTTPServer
 from banana_mv import server as app, film
@@ -25,6 +26,20 @@ PROFILE_DEFAULTS = {
 def profile_defaults():
     profile = os.environ.get('BANANA_FILM_PROFILE', 'colab')
     return dict(PROFILE_DEFAULTS.get(profile, PROFILE_DEFAULTS['colab']))
+
+
+def build_version():
+    """Branch and commit of the running checkout; 'unknown' when not a git checkout."""
+    root=Path(__file__).resolve().parents[1]
+    if not (root/'.git').exists():
+        return {'branch':'unknown','commit':'unknown'}
+    def git(*args):
+        try:
+            out=subprocess.run(['git',*args],cwd=root,check=True,capture_output=True,text=True,timeout=2).stdout.strip()
+            return out or 'unknown'
+        except (OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired):
+            return 'unknown'
+    return {'branch':git('symbolic-ref','--quiet','--short','HEAD'),'commit':git('rev-parse','--short=9','HEAD')}
 
 
 class Handler(app.Handler):
@@ -62,7 +77,7 @@ class Handler(app.Handler):
                 return self.send_file(teppan_presets.image_asset(asset_id)[1])
             except (ValueError,OSError) as error:
                 return self.send_json({'error':str(error)},404)
-        if path=='/api/health':return self.send_json({'service':'banana-film','standalone':True})
+        if path=='/api/health':return self.send_json({'service':'banana-film','standalone':True,'version':build_version()})
         if path=='/api/film/defaults':return self.send_json(profile_defaults())
         return super().do_GET()
 
