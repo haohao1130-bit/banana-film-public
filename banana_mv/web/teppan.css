@@ -344,5 +344,6 @@ a.btn.primary { color: var(--ink); }
   .counter > .hardware-meter { grid-column: 4; }
   .counter > .hardware-meter summary span { padding: 2px 4px; font-size: .64rem; }
   .counter-title h1 { white-space: normal; overflow-wrap: anywhere; }
-  .counter .head-actions { grid-row: 2; }
+  .counter .head-actions { grid-row: 2; grid-column: 3 / -1; }
+  .counter .head-controls { justify-content: flex-start; }
 }
