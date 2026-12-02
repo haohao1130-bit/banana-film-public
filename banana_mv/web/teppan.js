@@ -408,6 +408,9 @@ function canOrder() {
   if (job.kitchen?.serving || status === 'done') return false;
   return status === 'kitchen_ready' || paused.has(status);
 }
+function canChat() {
+  return directorEnabled && !pending && !restoring && (canOrder() || paused.has(job?.status));
+}
 function dishTitle(index) {
   return dishMenu[index % dishMenu.length];
 }
@@ -804,7 +807,7 @@ function render() {
   $('progress').value = count;
   renderComfyProgress(status, segment);
 
-  const orderable = canOrder() && !(pendingOrder && !pendingOrder.hung);
+  const orderable = canChat() || (canOrder() && !(pendingOrder && !pendingOrder.hung));
   $('menu').disabled = !orderable;
   $('cook').disabled = !orderable;
   $('menu').placeholder = !job ? '跟蕉彌說你想拍什麼…輸入 @ 選圖'
@@ -867,7 +870,7 @@ async function placeOrder(menu, seconds = dishSeconds()) {
   render();
 }
 async function cookPending() {
-  if (!pendingOrder) return;
+  if (!pendingOrder || !canOrder()) return;
   const order = pendingOrder;
   const action = !job ? 'start' : nextAction();
   const ok = await perform(action, {menu: order.menu, seconds: order.seconds});
@@ -1096,6 +1099,7 @@ async function directorOrder(message) {
     ?? message.match(/^([\s\S]+?)[\r\n]+(?:直接生成|直接開炒|直接開拍)[。！!]?$/);
   const command = /^(?:(?:用)?這版\s*)?(?:開炒|開拍|直接開炒|直接生成|直接開拍|生成|開始生成)[。！!]?$/;
   if (direct || command.test(message)) {
+    if (!canOrder()) return showFeedback('這桌目前無法開炒，可以先聊劇情。');
     if (direct) await placeOrder(direct[1].trim());
     if (!pendingOrder) return showFeedback('先跟蕉彌聊一版，或貼上要生成的提示詞。');
     $('menu').value = '';
@@ -1165,8 +1169,8 @@ async function directorOrder(message) {
 $('menu-form').onsubmit = event => {
   event.preventDefault();
   const menu = $('menu').value.trim();
-  if (!menu || !canOrder()) return;
-  if (job && CAST_COMMAND.test(menu)) return castOrder(menu);
+  if (!menu || !(canOrder() || canChat())) return;
+  if (job && canOrder() && CAST_COMMAND.test(menu)) return castOrder(menu);
   if (directorEnabled) return directorOrder(menu);
   placeOrder(menu);
 };

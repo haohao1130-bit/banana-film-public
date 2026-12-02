@@ -901,6 +901,12 @@ def start(req):
             if type(req.get(flag, False)) is not bool:
                 raise ValueError('沒圖角色的補圖設定必須為勾選值。')
         req.update(auto_director=True, script_review=False, face_refine=False, upscale_1080p=False)
+        from banana_mv.film_act import kitchen_delivery
+        delivery = kitchen_delivery(menu)
+        resolution = delivery.pop('_resolution', None)
+        req.update(delivery)
+        if resolution is not None:
+            req['width'] = (854 if resolution == 480 else 1280) if req.get('aspect') == '16:9' else resolution
         if req.get('max_seconds') == 'auto':
             from banana_mv.teppan_timing import estimate_menu
             req['max_seconds'] = estimate_menu(menu)['seconds']

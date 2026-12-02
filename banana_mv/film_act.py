@@ -346,9 +346,60 @@ def numbered_kitchen_sections(menu):
     return source[:headings[0].start()].strip(), blocks
 
 
+_KITCHEN_CLOCK = re.compile(
+    r'(?m)^[ \t]*【[ \t]*(\d{1,2}:[0-5]\d(?:\.\d+)?)[ \t]*[-–—－~～至][ \t]*'
+    r'(\d{1,2}:[0-5]\d(?:\.\d+)?)[ \t]*】[ \t]*([^\n]*)$'
+)
+
+
+def kitchen_clock_sections(menu):
+    """Read explicit section clocks without interpreting the shots inside them."""
+    source = menu.replace('\r\n', '\n').replace('\r', '\n')
+    headings = list(_KITCHEN_CLOCK.finditer(source))
+    if not headings:
+        return None
+    sections = []
+    previous = 0
+    for index, heading in enumerate(headings):
+        start, end = map(_clock, heading.groups()[:2])
+        if abs(start - previous) > 0.01 or end <= start:
+            raise ValueError('拍攝稿的分段時間必須從 0:00 開始、連續且不重疊。')
+        stop = headings[index + 1].start() if index + 1 < len(headings) else len(source)
+        body = source[heading.end():stop].strip()
+        if not body:
+            raise ValueError(f'第 {index + 1} 段缺少拍攝內容。')
+        sections.append((end - start, '\n'.join(filter(None, (heading[3].strip(), body)))))
+        previous = end
+    return source[:headings[0].start()].strip(), sections
+
+
+def kitchen_delivery(menu):
+    timeline = kitchen_clock_sections(menu)
+    if timeline is None:
+        return {}
+    intro, sections = timeline
+    duration = sum(seconds for seconds, _ in sections)
+    longest = max(seconds for seconds, _ in sections)
+    ceiling = next((limit for limit in (6, 10, 15) if longest <= limit), None)
+    if ceiling is None:
+        raise ValueError('拍攝稿每段最多 15 秒。')
+    delivery = {'max_seconds': duration, 'segment_seconds': ceiling,
+                'duration_preference': 'selector'}
+    spec = re.search(r'(?m)^[ \t]*【規格】[：:][ \t]*([^\n]+)', intro)
+    if spec:
+        settings = spec[1]
+        if steps := re.search(r'(\d+)[ \t]*步', settings):
+            delivery['sampling_steps'] = int(steps[1])
+        if aspect := re.search(r'\b(?:16:9|9:16|4:5|1:1)\b', settings):
+            delivery['aspect'] = aspect[0]
+        if resolution := re.search(r'\b(480|720)p\b', settings, re.I):
+            delivery['_resolution'] = int(resolution[1])
+    return delivery
+
+
 def split_kitchen_act_commissions(menu, shared_setup):
     """Keep the authored windows and local directions from a kitchen order."""
-    parsed = _act_blocks(menu) or numbered_kitchen_sections(menu)
+    parsed = _act_blocks(menu) or numbered_kitchen_sections(menu) or kitchen_clock_sections(menu)
     if parsed is None:
         return None
     intro, blocks = parsed
