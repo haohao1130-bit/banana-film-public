@@ -111,6 +111,21 @@ class Handler(colab.Handler):
         if self.path == '/api/5070/switch':
             from banana_mv.room_switch import switch
             return switch(self, 'mv', app.backend, app.GPU_LOCK)
+        if self.path in ("/api/film/kitchen/storyboard", "/api/film/kitchen/storyboard-cook"):
+            if not same_origin_control(self.headers, "teppan-chat"):
+                return self.send_error(403)
+            from film_v2 import teppan_storyboard
+            root = app.RUNS.parent / 'teppan_storyboards'
+            try:
+                body = self.body_json()
+                if self.path.endswith('-cook'):
+                    from banana_mv import film
+                    result = teppan_storyboard.cook(root, body, film.start)
+                else:
+                    result = teppan_storyboard.begin(root, body, app.GPU_LOCK)
+                return self.send_json(result)
+            except (OSError, TypeError, ValueError, RuntimeError, KeyError) as error:
+                return self.send_json({"error": str(error)}, 400)
         if self.path == "/api/film/kitchen/chat":
             if not same_origin_control(self.headers, "teppan-chat"):
                 return self.send_error(403)
@@ -184,6 +199,13 @@ class Handler(colab.Handler):
             snapshot["busy"] = app.GPU_LOCK.locked()
             snapshot.pop("prompt_id", None)
             return self.send_json(snapshot)
+        if path == "/api/film/kitchen/storyboard":
+            from film_v2 import teppan_storyboard
+            try:
+                table = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get('table', [''])[0]
+                return self.send_json(teppan_storyboard.status(app.RUNS.parent / 'teppan_storyboards', table))
+            except (OSError, ValueError) as error:
+                return self.send_json({"error": str(error)}, 400)
         if path == "/api/film/hardware":
             return self.send_json(hardware_status())
         if path == "/api/health":

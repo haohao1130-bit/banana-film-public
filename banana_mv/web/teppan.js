@@ -8,6 +8,8 @@ const tableFields = ['name', 'shared', 'aspect', 'resolution', 'seconds', 'mode'
 let tableId = null;
 let storedTables = {};
 let projectRows = [];
+let storyboard = null, storyboardFocus = null, storyboardAuto = null, storyboardLoading = false;
+let storyboardKey = '', storyboardShowVersion = null;
 try { storedTables = JSON.parse(localStorage.getItem(tablesKey) || '{}'); } catch { /* Empty history */ }
 
 function renderProjectOptions() {
@@ -45,6 +47,7 @@ async function openTable(id) {
   const table = storedTables[id];
   if (!table) return;
   tableId = id;
+  storyboard = storyboardFocus = storyboardAuto = storyboardShowVersion = null;
   localStorage.setItem(activeTableKey, id);
   directorTurns = table.turns;
   directorSummary = table.summary;
@@ -65,6 +68,7 @@ async function openTable(id) {
     render();
   }
   $('chat').scrollTop = $('chat').scrollHeight;
+  void refreshStoryboard();
 }
 let directorSummary = '';
 let compactedTurns = 0;
@@ -794,11 +798,32 @@ function buildMessages() {
       }
     }
   }
+  if (storyboard?.current.outline) {
+    const plan = storyboard.current;
+    const actions = [];
+    if (storyboard.state === 'outlined') {
+      actions.push(btn('開始備料', () => prepareStoryboard(false), true));
+      actions.push(btn('直接開火', () => prepareStoryboard(true)));
+    } else if (['failed', 'interrupted'].includes(storyboard.state)) {
+      actions.push(btn('繼續備料', () => storyboardAction('resume')));
+    } else if (storyboard.state === 'ready' && !plan.job_id) {
+      actions.push(btn('這版開炒', cookStoryboard, true));
+    }
+    nodes.push(bubble('bot', [para('全片大綱'), para(plan.outline),
+      para(storyboard.state === 'stale' ? '內容已變更，請重新產生大綱。'
+        : `分鏡 ${plan.acts.length}/${plan.windows.length}`, 'meta'),
+      storyboard.error ? para(storyboard.error, 'meta') : null,
+      el('div', {className: 'actions'}, actions)]));
+  } else if (storyboard?.state === 'writing') {
+    nodes.push(bubble('bot', [para('蕉彌正在寫大綱…')]));
+  } else if (storyboard?.error) {
+    nodes.push(bubble('bot', [para(storyboard.error), btn('重試大綱', () => storyboardAction('resume'))]));
+  }
   for (const turn of directorTurns) {
     nodes.push(bubble(turn.role === 'user' ? 'user' : 'bot', [para(turn.content)]));
   }
   if (directorThinking) nodes.push(bubble('bot', [para('蕉彌正在想這場要怎麼拍…')]));
-  if (pendingOrder && (!job || canOrder())) {
+  if (!storyboard && pendingOrder && (!job || canOrder())) {
     nodes.push(bubble('user', [el('span', {className: 'tag', text: pendingOrder.hung ? '掛單中' : '點單'}), para(pendingOrder.menu)]));
     const actions = el('div', {className: 'actions'}, [
       btn('開炒', () => cookPending(), true),
@@ -814,7 +839,7 @@ function renderChat() {
   const dishes = job?.kitchen?.dishes ?? [];
   const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.length, job?.kitchen,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => [job.segments[i]?.preview, job.segments[i]?.status, Boolean(job.segments[i]?.prompt)]))),
-    directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
+    storyboard, directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
     job?.pending_takes, job?.retake, job?.kitchen?.cast_log?.length, (job?.segments ?? []).map(seg => seg.draft?.length ?? 0),
     job?.clip_upscale, job?.current_master, job?.selection_revision,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => (job.segments[i]?.takes ?? []).map(t => [t.id, t.status, Boolean(t.download_2k)]))))]);
@@ -922,6 +947,7 @@ function render() {
   renderReferences();
   renderPresets();
   renderChat();
+  renderStoryboard();
   renderTray();
 }
 
@@ -1176,11 +1202,211 @@ function directorOrderSeconds(message) {
   const value = Number(m?.[1]);
   return value >= 6 && value <= 180 ? value : null;
 }
+function storyboardPost(endpoint, data, title) {
+  return api('api/film/kitchen/' + endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Banana-Control': 'teppan-chat'},
+    body: JSON.stringify(data)
+  }, title);
+}
+function showStoryboard(open) {
+  $('storyboard').hidden = !open;
+  $('open-storyboard').setAttribute('aria-expanded', String(open));
+  if (open) renderStoryboard();
+}
+function renderStoryboard() {
+  const button = $('open-storyboard');
+  button.hidden = !directorEnabled;
+  const current = storyboard?.current;
+  button.textContent = current ? `已產生的稿 ${current.acts.length}/${current.windows.length}` : '已產生的稿';
+  if ($('storyboard').hidden) return;
+  const view = current && [current, ...storyboard.history].find(p => p.version === storyboardShowVersion) || current;
+  const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job,
+    job?.segments?.map(seg => seg.prompt)]);
+  if (key === storyboardKey) return;
+  storyboardKey = key;
+  const pane = $('storyboard-content');
+  const expanded = new Set([...pane.querySelectorAll('details[open]')].map(row => row.dataset.act));
+  pane.replaceChildren();
+  const open = index => expanded.has(String(index));
+  if (!job && storyboard?.state !== 'writing') {
+    const selected = Number($('seconds').value);
+    const total = el('input', {attrs: {type: 'number', min: '6', max: '300', 'aria-label': '全片秒數'}});
+    total.value = String(current?.settings.max_seconds || selected || 30);
+    const cap = el('select', {attrs: {'aria-label': '每段上限'}}, [6, 10, 15].map(n => new Option(n + ' 秒', n)));
+    cap.value = String(current?.settings.segment_seconds || 15);
+    pane.append(el('div', {className: 'actions'}, [para('全片秒數'), total, para('每段上限'), cap,
+      btn('寫全片大綱', () => startStoryboard(Number(total.value), Number(cap.value)), true)]));
+  }
+  if (!view) return;
+  const spec = view.settings;
+  const resolution = spec.width > 854 || (spec.aspect !== '16:9' && spec.width > 480) ? 720 : 480;
+  const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
+  pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
+  if (slots.length) pane.append(para(slots.join('、'), 'meta'));
+  if (storyboard.history.length) {
+    const versions = el('select', {attrs: {'aria-label': '分鏡版本'}});
+    [current, ...storyboard.history.slice().reverse()].forEach((v, i) =>
+      versions.add(new Option(i ? '舊版 ' + v.version.slice(0, 6) : '目前版 ' + v.version.slice(0, 6), v.version)));
+    versions.value = view.version;
+    versions.onchange = () => { storyboardShowVersion = versions.value; renderStoryboard(); };
+    pane.append(versions);
+  }
+  const time = n => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+  view.windows.forEach((window, i) => {
+    const act = view.acts[i];
+    const label = 'ACT ' + String(i + 1).padStart(2, '0') + '｜' + time(window.start) + '–' + time(window.end);
+    const row = el('details', {attrs: {'data-act': i}});
+    row.open = open(i);
+    row.append(el('summary', {text: label + '｜' + (act?.title ?? view.beats?.[i] ?? '待寫')}));
+    if (act) {
+      const editable = view === current && storyboard.state === 'ready' && !job;
+      if (editable) row.append(btn('在聊天修改本段', () => focusStoryboard(i, null)));
+      act.shots.forEach((shot, index) => {
+        row.append(para(`鏡頭 ${index + 1}｜${shot.action}\n運鏡：${shot.camera}\n切點：${shot.cut}`));
+        if (editable) row.append(btn('修改第 ' + (index + 1) + ' 鏡', () => focusStoryboard(i, index)));
+      });
+      row.append(para('段尾接續：' + act.ending));
+      const prompt = view.job_id === job?.id ? job?.segments?.[i]?.prompt : '';
+      if (prompt) row.append(el('details', {}, [el('summary', {text: 'H3 提示詞'}), para(prompt),
+        btn('複製提示詞', () => navigator.clipboard.writeText(prompt))]));
+    }
+    pane.append(row);
+  });
+}
+function focusStoryboard(act, shot) {
+  storyboardFocus = {act, shot};
+  showStoryboard(false);
+  showFeedback('正在修改 ACT ' + (act + 1) + (shot === null ? '' : ' 第 ' + (shot + 1) + ' 鏡'));
+  $('menu').focus();
+}
+async function refreshStoryboard() {
+  const id = tableId;
+  if (!id || storyboardLoading || !directorEnabled) return;
+  storyboardLoading = true;
+  try {
+    const result = await api('api/film/kitchen/storyboard?table=' + encodeURIComponent(id));
+    if (id !== tableId) return;
+    storyboard = result;
+    render();
+    if (storyboard?.state === 'ready' && storyboardAuto === storyboard.current.version) {
+      storyboardAuto = null;
+      await cookStoryboard();
+    }
+  } catch { /* Keep the last saved preview during a transient connection failure. */ }
+  finally { storyboardLoading = false; }
+}
+async function storyboardAction(action, data = {}) {
+  if (!tableId || pending) return false;
+  pending = true;
+  render();
+  try {
+    storyboard = await storyboardPost('storyboard', {action, table: tableId, ...data}, '分鏡');
+    render();
+    return true;
+  } catch (error) {
+    showFeedback(error.message);
+    return false;
+  } finally {
+    pending = false;
+    render();
+  }
+}
+async function startStoryboard(total, cap, line = '') {
+  if (job || pending) return;
+  let source = line || $('menu').value.trim() || pendingOrder?.menu || '';
+  if (!source && !directorTurns.length) return showFeedback('先跟蕉彌說想拍什麼。');
+  if (!tableId && !directorTurns.length) directorTurns.push({role: 'user', content: source});
+  pending = true;
+  render();
+  let settings;
+  try {
+    settings = await firstRequest('', total);
+    saveTable();
+    renderProjectOptions();
+  } catch (error) {
+    showFeedback(error.message);
+    return;
+  } finally {
+    pending = false;
+    render();
+  }
+  settings.segment_seconds = cap;
+  const story = [directorSummary, ...directorTurns.slice(-10).map(t =>
+    (t.role === 'user' ? '使用者：' : '蕉彌：') + t.content), source].filter(Boolean).join('\n').slice(-12000);
+  if (await storyboardAction('start', {settings, story})) {
+    storyboardShowVersion = storyboardFocus = storyboardAuto = null;
+    $('menu').value = '';
+    autoGrow();
+    saveTable();
+    showStoryboard(false);
+  }
+}
+async function prepareStoryboard(auto) {
+  const version = storyboard?.current.version;
+  if (await storyboardAction('prepare', {version})) storyboardAuto = auto ? version : null;
+}
+async function cookStoryboard() {
+  if (!canOrder() || job || storyboard?.state !== 'ready') return showFeedback('分鏡尚未確認完成，這版不能開炒。');
+  const settings = storyboard.current.settings;
+  const width = Number($('resolution').value);
+  const renderWidth = $('aspect').value === '16:9' ? (width === 480 ? 854 : 1280) : width;
+  const images = localSlots.map(item => item ? item.id || '尚未上傳' : null);
+  const changed = settings.kitchen_shared_setup !== $('shared').value.trim() || settings.aspect !== $('aspect').value ||
+    settings.width !== renderWidth || settings.sampling_steps !== Number($('steps').value) ||
+    settings.mode !== $('mode').value || settings.sound_mode !== $('sound').value ||
+    JSON.stringify(settings.image_slots.slice(0, images.length)) !== JSON.stringify(images);
+  if (changed) {
+    await storyboardAction('stale');
+    return showFeedback('規格或素材已變更，請重新寫大綱並確認新版。');
+  }
+  if (storyboardShowVersion && storyboardShowVersion !== storyboard.current.version)
+    return showFeedback('請切回目前版本，再確認開炒。');
+  pending = true;
+  render();
+  try {
+    const result = await storyboardPost('storyboard-cook', {table: tableId, version: storyboard.current.version}, '開炒');
+    await sync(result.id);
+    pendingOrder = null;
+    savePending();
+    saveTable();
+    showFeedback('');
+  } catch (error) {
+    showFeedback(error.message);
+  } finally {
+    pending = false;
+    render();
+  }
+}
+$('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
+$('close-storyboard').onclick = () => showStoryboard(false);
+
 async function directorOrder(message) {
+  if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
+    return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
+  }
+  if (storyboardFocus && storyboard?.state === 'ready' && !/^(?:這版)?(?:開炒|開拍|直接生成)[。！!]?$/u.test(message)) {
+    const target = storyboardFocus;
+    if (await storyboardAction('revise', {...target, version: storyboard.current.version, instruction: message})) {
+      directorTurns.push({role: 'user', content: message});
+      storyboardFocus = storyboardShowVersion = null;
+      $('menu').value = '';
+      autoGrow();
+      saveTable();
+    }
+    return;
+  }
   const direct = message.match(/^(?:直接生成|直接開炒|直接開拍)[：:\s]+([\s\S]+)$/)
     ?? message.match(/^([\s\S]+?)[\r\n]+(?:直接生成|直接開炒|直接開拍)[。！!]?$/);
   const command = /^(?:(?:用)?這版\s*)?(?:開炒|開拍|直接開炒|直接生成|直接開拍|生成|開始生成)[。！!]?$/;
   if (direct || command.test(message)) {
+    if (storyboard) {
+      if (direct) {
+        await storyboardAction('stale');
+        return showFeedback('新稿已收到。請用「已產生的稿」建立新版本，再確認開火。');
+      }
+      return cookStoryboard();
+    }
     if (!canOrder()) return showFeedback('這桌目前無法開炒，可以先聊劇情。');
     if (direct) await placeOrder(direct[1].trim());
     if (!pendingOrder) return showFeedback('先跟蕉彌聊一版，或貼上要生成的提示詞。');
@@ -1189,6 +1415,10 @@ async function directorOrder(message) {
     return cookPending();
   }
 
+  if (storyboard && !job && ['ready', 'outlined'].includes(storyboard.state)) {
+    if (!await storyboardAction('stale')) return;
+    storyboardAuto = null;
+  }
   const oldDraft = pendingOrder?.menu ?? '';
   const seconds = directorOrderSeconds(message);
   const userTurn = {role: 'user', content: message};
@@ -1248,7 +1478,7 @@ async function directorOrder(message) {
     renderDirectorMeter();
     render();
   }
-  if (draft) await placeOrder(draft, seconds ?? dishSeconds());
+  if (draft && !storyboard) await placeOrder(draft, seconds ?? dishSeconds());
   saveTable();
   renderProjectOptions();
   render();
@@ -1337,6 +1567,8 @@ $('restore-project').onchange = () => {
 $('new-project').onclick = () => {
   saveTable();
   tableId = null;
+  storyboard = storyboardFocus = storyboardAuto = storyboardShowVersion = null;
+  showStoryboard(false);
   localStorage.removeItem(activeTableKey);
   directorTurns = [];
   directorSummary = '';
@@ -1508,6 +1740,7 @@ async function checkRestart() {
   try {
     const health = await readHealth();
     directorEnabled = health.teppan_chat === true;
+    void refreshStoryboard();
     void refreshHardware();
     const status = health.teppan_status;
     if (status && (!directorThinking || !['idle', 'ready', 'error'].includes(status.phase))) {

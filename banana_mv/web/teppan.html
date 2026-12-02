@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=hardware-3">
-  <script defer src="teppan.js?v=image-slots-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=storyboard-1">
+  <script defer src="teppan.js?v=storyboard-1"></script>
 </head>
 <body>
   <div class="app">
@@ -113,6 +113,7 @@
           </div>
         </details>
         <div class="head-controls">
+          <button id="open-storyboard" type="button" class="chip" aria-expanded="false" aria-controls="storyboard" hidden>已產生的稿</button>
           <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
           <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
           <button id="restart-kitchen" type="button" class="chip" hidden title="重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌">↻ 重啟丹爐</button>
@@ -120,6 +121,7 @@
       </div>
     </header>
 
+    <div class="teppan-workspace">
     <main id="chat" aria-live="polite" aria-label="和蕉彌的對話">
       <label id="restore-wrap" class="restore" hidden>繼續之前的桌
         <select id="restore-project"><option value="">選擇專案</option></select>
@@ -127,6 +129,11 @@
       <div id="messages"></div>
     </main>
 
+    <aside id="storyboard" class="storyboard" aria-label="分鏡表" hidden>
+      <div class="storyboard-head"><strong>分鏡表</strong><button id="close-storyboard" type="button" class="chip">收起</button></div>
+      <div id="storyboard-content"></div>
+    </aside>
+    </div>
     <section id="tray" class="tray" aria-label="出菜區">
       <span class="tray-label">出菜</span>
       <div id="tray-dishes" class="tray-dishes"></div>
