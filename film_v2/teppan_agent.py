@@ -186,13 +186,17 @@ def run_tool(name, args):
 
 def _usable_kitchen_reply(choice):
     reply = (choice['message'].get('content') or '').strip()
-    if choice.get('finish_reason') == 'length' or not reply:
-        return False
+    if choice.get('finish_reason') == 'length':
+        return False, 'length'
+    if not reply:
+        return False, 'empty'
     if len(re.findall(r'^\s*```', reply, re.M)) % 2:
-        return False
+        return False, 'unclosed_fence'
     lines = [re.sub(r'^[-*\s]+', '', line).strip() for line in reply.splitlines()]
     lines = [line for line in lines if len(line) >= 8]
-    return len(lines) - len(set(lines)) < 3
+    if len(lines) - len(set(lines)) >= 3:
+        return False, 'repetitive_lines'
+    return True, ''
 
 
 CONTEXT_SOFT_LIMIT = 24000
@@ -283,9 +287,25 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
         return [{'role': 'system', 'content': context}] + recent
 
     messages = base_messages()
+    diagnostics = {
+        'reply_tokens': reply_tokens,
+        'context_soft_limit': CONTEXT_SOFT_LIMIT,
+        'estimated_tokens_before_trim': _token_count(messages, TOOLS) if kitchen_setup is not None else None,
+        'estimated_tokens_after_trim': None,
+        'summary_batches': 0,
+        'removed_turns': 0,
+        'tool_calls_count': 0,
+        'tool_results_chars': 0,
+        'retried': False,
+        'retry_reason': '',
+        'finish_reason': None,
+        'usage': None,
+        'failure_category': '',
+    }
     if kitchen_setup is not None:
         while _token_count(messages, TOOLS) + reply_tokens > CONTEXT_SOFT_LIMIT:
             if len(recent) <= 1:
+                diagnostics['failure_category'] = 'tool_budget_exceeded'
                 raise ValueError('這次的設定、拍攝稿與訊息已超過 27B 的 24K 工作預算。請縮短本次輸入。')
             # Keep the latest turns verbatim whenever they fit.
             available = len(recent) - (4 if len(recent) > 4 else 1)
@@ -293,11 +313,15 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             while _token_count(batch) > CONTEXT_SOFT_LIMIT - 2048 and len(batch) > 1:
                 batch.pop()
             if _token_count(batch) > CONTEXT_SOFT_LIMIT - 2048:
+                diagnostics['failure_category'] = 'summary_failed'
                 raise ValueError('單則舊訊息超過摘要預算。')
             summary = _summarize(batch, summary)
+            diagnostics['summary_batches'] += 1
             removed += len(batch)
             recent = recent[len(batch):]
             messages = base_messages()
+        diagnostics['estimated_tokens_after_trim'] = _token_count(messages, TOOLS)
+        diagnostics['removed_turns'] = removed
     trace = []
     reply = ''
     retried = False
@@ -316,20 +340,32 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             'chat_template_kwargs': {'enable_thinking': False},
         }
         if kitchen_setup is not None and _token_count(messages, TOOLS) + reply_tokens > CONTEXT_SOFT_LIMIT:
+            diagnostics['failure_category'] = 'tool_budget_exceeded'
             raise ValueError('27B 的工具回覆超過本輪工作預算。')
         progress('thinking')
         data = _json_request('/v1/chat/completions', payload)
+        if isinstance(data.get('usage'), dict):
+            diagnostics['usage'] = {
+                k: data['usage'][k] for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')
+                if k in data['usage']
+            }
         choice = data['choices'][0]
+        diagnostics['finish_reason'] = choice.get('finish_reason')
         msg = choice['message']
         tcs = msg.get('tool_calls') or []
         if not tcs:
-            if kitchen_setup is not None and not _usable_kitchen_reply(choice):
-                if retried:
-                    raise RuntimeError('蕉彌兩次都沒有交出完整回覆，請重試。')
-                retried = True
-                messages = [{'role': 'system', 'content': messages[0]['content'] +
-                             '\n請直接交付一份精簡成稿。把已確認的條件當作既定事實，不重述、不自問自答。'}] + messages[1:]
-                continue
+            if kitchen_setup is not None:
+                usable, reason = _usable_kitchen_reply(choice)
+                if not usable:
+                    if retried:
+                        diagnostics['failure_category'] = 'output_hit_limit' if reason == 'length' else 'no_final_reply'
+                        raise RuntimeError(f'蕉彌兩次都沒有交出完整回覆（{reason}），請重試。')
+                    retried = True
+                    diagnostics['retried'] = True
+                    diagnostics['retry_reason'] = reason
+                    messages = [{'role': 'system', 'content': messages[0]['content'] +
+                                 '\n請直接交付一份精簡成稿。把已確認的條件當作既定事實，不重述、不自問自答。'}] + messages[1:]
+                    continue
             reply = (msg.get('content') or '').strip()
             break
         progress('tools')
@@ -350,15 +386,19 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
                 # Search results are ephemeral. Only retain results that fit this turn.
                 if _token_count(messages + [{'role': 'tool', 'content': candidate}], TOOLS) + reply_tokens + 256 > CONTEXT_SOFT_LIMIT:
                     res = {'error': '結果過長，請用更窄的關鍵字。'}
+            serialized = json.dumps(res, ensure_ascii=False)
+            diagnostics['tool_calls_count'] += 1
+            diagnostics['tool_results_chars'] += len(serialized)
             trace.append({'tool': tname, 'args': targs})
             messages.append({
                 'role': 'tool',
                 'tool_call_id': tc.get('id', f'call_{step}'),
-                'content': json.dumps(res, ensure_ascii=False),
+                'content': serialized,
             })
     if not reply:
+        diagnostics['failure_category'] = 'no_final_reply'
         raise RuntimeError('蕉彌沒有交回回覆，請重試。')
-    result = {'reply': reply, 'trace': trace}
+    result = {'reply': reply, 'trace': trace, 'diagnostics': diagnostics}
     if kitchen_setup is not None:
         result.update(summary=summary, removed_turns=removed)
     return result

@@ -1423,8 +1423,18 @@ async function startStoryboard(total, cap, line = '') {
     render();
   }
   settings.segment_seconds = cap;
-  const story = [directorSummary, ...directorTurns.slice(-10).map(t =>
-    (t.role === 'user' ? '使用者：' : '蕉彌：') + t.content), source].filter(Boolean).join('\n').slice(-12000);
+  const head = directorSummary ? '【早期摘要與固定約束】\n' + directorSummary : '';
+  const tail = source || '';
+  const budget = Math.max(0, 12000 - head.length - tail.length - 4);
+  const middleLines = [];
+  let used = 0;
+  for (const t of directorTurns.slice(-10).reverse()) {
+    const line = (t.role === 'user' ? '使用者：' : '蕉彌：') + t.content;
+    if (used + line.length + 1 > budget) break;
+    middleLines.unshift(line);
+    used += line.length + 1;
+  }
+  const story = [head, ...middleLines, tail].filter(Boolean).join('\n');
   if (await storyboardAction('start', {settings, story})) {
     storyboardShowVersion = storyboardFocus = storyboardAuto = null;
     $('menu').value = '';
@@ -1584,11 +1594,19 @@ async function directorOrder(message) {
     compactedTurns += result.removed_turns ?? 0;
     const keep = reply === '@KEEP_PROMPT';
     const block = reply.match(/^```draft\s*\r?\n([\s\S]*?)^\s*```\s*$/im);
-    draft = keep ? message : block?.[1].trim();
+    const parsedDraft = keep ? message : (block?.[1]?.trim() || '');
+    const claimedDelivery = !parsedDraft && (
+      /(?:完整分鏡稿|已產生的稿|這版分鏡|改好了|改成\s*\d+\s*秒了)[：:！!。]?$/m.test(reply)
+      || /^【(?:規格|共同設定|\d+:\d+)/m.test(reply)
+    );
+    if (claimedDelivery) {
+      throw new Error('蕉彌只回報要交稿但未附上完整分鏡區塊，上一版已保留；請重試。');
+    }
+    draft = parsedDraft || undefined;
     directorTurns = [...history, {role: 'assistant', content: keep
       ? '收到完整拍攝稿。可以直接開炒，或告訴我想調整哪裡。'
       : block ? reply.replace(block[0], '').trim() || '這版分鏡好了。' : reply}];
-    if (seconds !== null) {
+    if (draft && seconds !== null) {
       $('seconds').value = String(seconds);
       if (pendingOrder) pendingOrder.seconds = seconds;
       savePending();
@@ -1610,6 +1628,8 @@ async function directorOrder(message) {
     if (!job) applyDraftSetup(draft);
     if (!job) await handoffDraft(draft, seconds ?? dishSeconds());
     else await placeOrder(draft, seconds ?? dishSeconds());
+  } else if (draft && storyboard) {
+    showFeedback('新稿已收到。請用上方「已產生的稿」建立新版本後再開炒。');
   }
   saveTable();
   renderProjectOptions();
