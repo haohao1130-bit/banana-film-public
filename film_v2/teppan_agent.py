@@ -59,6 +59,19 @@ LORA_LIBRARY = {
     'repair': {'name': 'Motion Repair V2', 'range': [0.3, 0.7], 'use_for': '高速動作防崩壞', 'triggers': ['bunny_crisp_motion']},
 }
 
+KB_DIR = Path(r'F:\AI\BANANA_KB')
+if (KB_DIR / 'camera_styles.json').is_file():
+    try:
+        CAMERA_STYLES.update(json.loads((KB_DIR / 'camera_styles.json').read_text(encoding='utf-8')))
+    except Exception:
+        pass
+if (KB_DIR / 'lora_library.json').is_file():
+    try:
+        LORA_LIBRARY.update(json.loads((KB_DIR / 'lora_library.json').read_text(encoding='utf-8')))
+    except Exception:
+        pass
+
+
 TOOLS = [
     {
         'type': 'function',
