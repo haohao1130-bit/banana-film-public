@@ -330,3 +330,19 @@ a.btn.primary { color: var(--ink); }
   .head-controls { flex-wrap: wrap; }
   .storyboard { position: absolute; inset: 0 0 0 auto; z-index: 3; width: min(100%, 340px); }
 }
+
+.counter > .hardware-meter { align-self: start; }
+@media (min-width: 541px) {
+  .counter:has(> .hardware-meter:not([hidden])) {
+    grid-template-columns: auto 92px minmax(0, 1fr) auto auto;
+  }
+}
+@media (max-width: 540px) {
+  .counter:has(> .hardware-meter:not([hidden])) {
+    grid-template-columns: 44px 42px minmax(0, 1fr) minmax(0, max-content);
+  }
+  .counter > .hardware-meter { grid-column: 4; }
+  .counter > .hardware-meter summary span { padding: 2px 4px; font-size: .64rem; }
+  .counter-title h1 { white-space: normal; overflow-wrap: anywhere; }
+  .counter .head-actions { grid-row: 2; }
+}
