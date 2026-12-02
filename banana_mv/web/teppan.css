@@ -359,3 +359,6 @@ a.btn.primary { color: var(--ink); }
     position: static; grid-column: 1 / -1; grid-row: 3; width: auto; z-index: auto;
   }
 }
+
+.footage .msg.wide { width: 100%; max-width: 100%; margin-top: 8px; }
+.footage video { max-width: 100%; }

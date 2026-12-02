@@ -678,7 +678,7 @@ function castBubble(refs) {
     ])))
   ]);
 }
-function buildMessages() {
+function buildMessages(previews) {
   const nodes = [];
   nodes.push(bubble('bot', [para(job
     ? '老闆歡迎回來！往上捲可以看這桌的點單紀錄。'
@@ -744,7 +744,7 @@ function buildMessages() {
           }
           const preview = bubble('bot', children, 'wide');
           preview.id = `dish-preview-${d}-${v}`;
-          nodes.push(preview);
+          previews.push(preview);
         }
         if (grabbed.length) nodes.push(castBubble(grabbed));
         if (!ready && lastDish && lastAttempt && working && !job.kitchen?.serving) {
@@ -808,7 +808,7 @@ function buildMessages() {
         whole.disabled = !idleNow;
         redo.push(el('div', {className: 'actions'}, [whole]));
       }
-      nodes.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
+      previews.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
         para('哪段不滿意？點那段的「✏️ 補拍這段」重炒，選好版本再重新上菜；也可以單段下載或升 2K 拿去剪。', 'meta'),
         ...redo], 'wide final'));
@@ -886,10 +886,13 @@ function renderChat() {
   if (signature === chatSignature) return;
   const chat = $('chat');
   const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
-  const playing = [...$('messages').querySelectorAll('video')].some(video => !video.paused);
+  const playing = [...$('footage-content').querySelectorAll('video')].some(video => !video.paused);
   if (playing && !idle.has(status ?? 'kitchen_ready')) return;   // 正在看毛片時不打斷，下一輪再更新
   chatSignature = signature;
-  $('messages').replaceChildren(...buildMessages());
+  const previews = [];
+  $('messages').replaceChildren(...buildMessages(previews));
+  $('footage-content').replaceChildren(...(previews.length ? previews : [para('這桌還沒有毛片。')]));
+  $('open-footage').textContent = previews.length ? '毛片 ' + previews.length : '毛片';
   if (nearBottom) chat.scrollTop = chat.scrollHeight;
 }
 function renderTray() {
@@ -902,8 +905,10 @@ function renderTray() {
   $('tray-dishes').replaceChildren(...available.map(({d, v}) => {
     const [icon, name] = dishTitle(d);
     return el('button', {className: 'tray-dish', text: icon, attrs: {type: 'button', 'aria-label': `第 ${d + 1} 道 ${name}，跳到試菜預覽`},
-      onClick: () => ($(`dish-preview-${d}-${v}`) ?? $('dish-' + d))
-        ?.scrollIntoView({behavior: 'smooth', block: 'start'})});
+      onClick: () => {
+        showFootage(true);
+        $(`dish-preview-${d}-${v}`)?.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }});
   }));
   $('tray-empty').hidden = available.length > 0;
 }
@@ -1256,6 +1261,7 @@ function storyboardPost(endpoint, data, title) {
   }, title);
 }
 function showStoryboard(open) {
+  if (open) showFootage(false);
   $('storyboard').hidden = !open;
   $('open-storyboard').setAttribute('aria-expanded', String(open));
   if (open) renderStoryboard();
@@ -1463,6 +1469,14 @@ async function cookStoryboard() {
     render();
   }
 }
+function showFootage(open) {
+  if (open) showStoryboard(false);
+  $('footage').hidden = !open;
+  $('open-footage').setAttribute('aria-expanded', String(open));
+  if (!open) $('footage-content').querySelectorAll('video').forEach(video => video.pause());
+}
+$('open-footage').onclick = () => showFootage($('footage').hidden);
+$('close-footage').onclick = () => showFootage(false);
 $('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
 $('close-storyboard').onclick = () => showStoryboard(false);
 
@@ -1687,6 +1701,7 @@ $('new-project').onclick = () => {
   tableId = null;
   storyboard = storyboardFocus = storyboardAuto = storyboardShowVersion = null;
   showStoryboard(false);
+  showFootage(false);
   localStorage.removeItem(activeTableKey);
   directorTurns = [];
   directorSummary = '';

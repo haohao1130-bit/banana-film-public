@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=hardware-detail-flow-1">
-  <script defer src="teppan.js?v=outline-first-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=footage-pane-1">
+  <script defer src="teppan.js?v=footage-pane-1"></script>
 </head>
 <body>
   <div class="app">
@@ -113,6 +113,7 @@
       <div class="head-actions">
         <span id="build-info" class="build-info" title="版本未知" aria-label="目前程式版本">版本 unknown</span>
         <div class="head-controls">
+          <button id="open-footage" type="button" class="chip" aria-expanded="false" aria-controls="footage">毛片</button>
           <button id="open-storyboard" type="button" class="chip" aria-expanded="false" aria-controls="storyboard" hidden>已產生的稿</button>
           <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
           <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
@@ -136,6 +137,10 @@
     <aside id="storyboard" class="storyboard" aria-label="分鏡表" hidden>
       <div class="storyboard-head"><strong>分鏡表</strong><button id="close-storyboard" type="button" class="chip">收起</button></div>
       <div id="storyboard-content"></div>
+    </aside>
+    <aside id="footage" class="storyboard footage" aria-label="毛片" hidden>
+      <div class="storyboard-head"><strong>毛片</strong><button id="close-footage" type="button" class="chip">收起</button></div>
+      <div id="footage-content"></div>
     </aside>
     </div>
     <section id="tray" class="tray" aria-label="出菜區">
