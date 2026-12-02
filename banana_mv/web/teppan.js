@@ -1659,6 +1659,12 @@ document.querySelectorAll('#quick-prompts [data-quick]').forEach(btn => {
     $('menu').focus();
   };
 });
+if ($('build-tag')) {
+  fetch('api/health', {cache: 'no-store'}).then(r => r.json()).then(h => {
+    const c = h?.version?.commit;
+    $('build-tag').textContent = c && c !== 'unknown' ? c.slice(0, 7) : 'fix-1202';
+  }).catch(() => { $('build-tag').textContent = 'fix-1202'; });
+}
 $('menu').addEventListener('keydown', event => {
   // 電腦上 Enter 送出、Shift+Enter 換行；手機輸入法照常換行。
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(pointer: fine)').matches &&
