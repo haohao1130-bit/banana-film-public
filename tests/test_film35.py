@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,35 @@ from unittest import mock
 from PIL import Image
 
 from banana_mv import film35, services
+
+
+
+class Film5070BonsaiTests(unittest.TestCase):
+    def test_5070_legacy_settings_use_bonsai_without_h3_contract(self):
+        from film_v2 import teppan_agent
+
+        image = Image.new('RGB', (8, 8))
+        parts = [('text', 'Plot'), ('image', image)]
+        with mock.patch.dict(os.environ, {'BANANA_FILM_PROFILE': '5070'}), \
+                mock.patch.object(teppan_agent, '_server_healthy', return_value=False), \
+                mock.patch.object(teppan_agent, 'ensure_bonsai_warm') as warm, \
+                mock.patch.object(services, 'comfy', side_effect=[{}, {}]) as comfy, \
+                mock.patch.object(services, 'use_35b') as legacy, \
+                mock.patch.object(teppan_agent, '_json_request', return_value={
+                    'choices': [{'finish_reason': 'stop', 'message': {'content': '{"beats": []}'}}]
+                }) as call:
+            for engine in ('35b', '9b'):
+                result = services.rewrite_local({'rewriter': {'engine': engine}}, 'Return JSON.', parts, 'test')
+                self.assertEqual(result, '{"beats": []}')
+                payload = call.call_args.args[1]
+                self.assertEqual(payload['model'], 'bonsai27b')
+                self.assertEqual(payload['messages'][0]['content'], 'Return JSON.')
+                self.assertTrue(payload['messages'][1]['content'][1]['image_url']['url'].startswith('data:image/jpeg'))
+                self.assertEqual([entry.args[1] for entry in comfy.call_args_list], ['/queue', '/free'])
+                comfy.reset_mock(side_effect=True)
+                comfy.side_effect = [{}, {}]
+            self.assertEqual(warm.call_count, 2)
+            legacy.assert_not_called()
 
 
 class FakeLab:

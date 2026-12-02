@@ -108,10 +108,10 @@ if(-not (Test-Path -LiteralPath $ComfyInputDir -PathType Container)){
  throw "ComfyUI input path missing: $ComfyInputDir. Supply -ComfyInputDir matching your running ComfyUI."
 }
 $missing=@()
-foreach($node in @('TextGenerate','MiniMaxH3ReferenceToVideo','VAEDecodeAudio')){
+foreach($node in @('MiniMaxH3ReferenceToVideo','VAEDecodeAudio')){
  if(-not $nodes.PSObject.Properties[$node]){$missing+=$node}
 }
-if($missing.Count){throw "Required node missing: $($missing -join ', '). Use your working CUDA13 H3/9B installation."}
+if($missing.Count){throw "Required node missing: $($missing -join ', '). Use your working CUDA13 H3 installation."}
 if(-not $nodes.PSObject.Properties['MiniMaxH3AddGuide']){Write-Warning 'Chain5 node missing; use independent until MiniMaxH3AddGuide is installed.'}
 $guide=Join-Path $project 'guides\VIDEO_PROMPT_WRITING_GUIDE_ref_en.md'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $guide) | Out-Null

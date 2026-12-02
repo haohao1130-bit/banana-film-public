@@ -62,6 +62,12 @@ def read_state(job_id):
 
 
 def preflight(cfg, graph):
+    if (backend.use_film_bonsai()
+            and graph.get('encoder', {}).get('class_type') == 'CLIPLoader'
+            and graph.get('generate', {}).get('class_type') == 'TextGenerate'):
+        graph = {key: node for key, node in graph.items() if key not in ('encoder', 'generate')}
+        if not graph:
+            return
     info = backend.comfy(cfg, '/object_info')
     missing = sorted({n['class_type'] for n in graph.values()} - set(info))
     if missing:

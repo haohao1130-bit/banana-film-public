@@ -242,7 +242,25 @@ def use_35b(cfg):
     return bool(cfg['rewriter'].get('thinking')) and film35.installed()
 
 
+def use_film_bonsai():
+    return os.environ.get('BANANA_FILM_PROFILE') == '5070'
+
+
 def rewrite_local(cfg, system, parts, job_id):
+    if use_film_bonsai():
+        from film_v2 import teppan_agent, teppan_h3
+        from banana_mv.comfy import check_cancelled
+
+        check_cancelled(cfg)
+        if not teppan_agent._server_healthy():
+            queue = comfy(cfg, '/queue', timeout=4)
+            if queue.get('queue_running') or queue.get('queue_pending'):
+                raise RuntimeError('ComfyUI 工作佇列未空，無法啟動 Bonsai 27B。')
+            comfy(cfg, '/free', {'unload_models': True, 'free_memory': True}, timeout=30)
+        teppan_agent.ensure_bonsai_warm()
+        result = teppan_h3.complete_bonsai(system, parts)
+        check_cancelled(cfg)
+        return result
     if use_35b(cfg):
         return film35.rewrite(cfg, system, parts, job_id)
     text, thinking, prompt_id = _rewrite_once(cfg, system, parts, job_id)

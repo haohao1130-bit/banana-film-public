@@ -32,14 +32,6 @@ def _jpeg_data_url(image):
 
 def rewrite_bonsai(_cfg, system, parts, request_id):
     """Reuse the already warm Bonsai llama-server, not the chat agent's tool loop."""
-    content = []
-    for kind, value in parts:
-        if kind == 'text':
-            content.append({'type': 'text', 'text': str(value)})
-        elif kind == 'image':
-            content.append({'type': 'image_url', 'image_url': {'url': _jpeg_data_url(value)}})
-        else:
-            raise ValueError('27B H3 收到不支援的提示詞素材。')
     instructions = (
         '\nH3 DELIVERABLE CONTRACT: Return ONLY the six native H3 sections, with '
         'the English field names in canonical order and [Shot N] markers. '
@@ -55,9 +47,22 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
         'by Python; do not shift them again. <Picture 1> when marked as a future '
         'continuation frame is not a speaking actor. No markdown fences.'
     )
+    return complete_bonsai(system + instructions, parts)
+
+
+def complete_bonsai(system, parts):
+    """Send the caller's own output contract to the warm multimodal writer."""
+    content = []
+    for kind, value in parts:
+        if kind == 'text':
+            content.append({'type': 'text', 'text': str(value)})
+        elif kind == 'image':
+            content.append({'type': 'image_url', 'image_url': {'url': _jpeg_data_url(value)}})
+        else:
+            raise ValueError('27B 收到不支援的提示詞素材。')
     response = agent._json_request('/v1/chat/completions', {
         'model': 'bonsai27b',
-        'messages': [{'role': 'system', 'content': system + instructions},
+        'messages': [{'role': 'system', 'content': system},
                      {'role': 'user', 'content': content}],
         'max_tokens': 8192, 'temperature': .35, 'top_p': .9, 'min_p': .05,
         'cache_prompt': True,
@@ -67,13 +72,13 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
     }, timeout=300)
     choices = response.get('choices') or []
     if not choices:
-        raise ValueError('27B 沒有回傳 H3 內容。')
+        raise ValueError('27B 沒有回傳內容。')
     choice = choices[0]
     if choice.get('finish_reason') == 'length':
-        raise ValueError('27B H3 六欄稿被輸出上限截斷。')
+        raise ValueError('27B 稿件被輸出上限截斷。')
     result = choice.get('message', {}).get('content')
     if not isinstance(result, str) or not result.strip():
-        raise ValueError('27B H3 六欄稿為空，可能只輸出了思考內容。')
+        raise ValueError('27B 正式稿為空，可能只輸出了思考內容。')
     return result
 
 
