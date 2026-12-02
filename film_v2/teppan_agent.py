@@ -138,6 +138,7 @@ def stop_bonsai():
             _PROC.wait(timeout=5)
         except Exception:
             _PROC.kill()
+            _PROC.wait(timeout=5)
     _PROC = None
 
 
@@ -169,7 +170,42 @@ def run_tool(name, args):
     return {'error': f'未知工具 {name}'}
 
 
-def chat(history, *, slots_summary='', seed=42):
+CONTEXT_SOFT_LIMIT = 24000
+REPLY_TOKENS = 1536
+
+
+def _json_request(path, payload, timeout=120):
+    req = urllib.request.Request(
+        f'{BASE}{path}', data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+        headers={'Content-Type': 'application/json'},
+    )
+    with OPENER.open(req, timeout=timeout) as response:
+        return json.loads(response.read().decode('utf-8'))
+
+
+def _token_count(messages, tools=()):
+    # Include the serialized tool schemas and reserve space for chat-template wrappers.
+    payload = json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False)
+    return len(_json_request('/tokenize', {'content': payload}, timeout=30)['tokens']) + 256
+
+
+def _summarize(history, summary):
+    prompt = [{'role': 'system', 'content': (
+        '請更新舊對話的繁體中文摘要。保留使用者的敘事意圖、否定指示（尤其先不要開拍）、'
+        '未完成的要求與已決定的事，忽略客套話。不要把工具結果複製進摘要。'
+    )}, {'role': 'user', 'content': json.dumps(
+        {'先前摘要': summary, '新補入舊對話': history}, ensure_ascii=False)}]
+    result = _json_request('/v1/chat/completions', {
+        'model': 'bonsai27b', 'messages': prompt, 'max_tokens': 640,
+        'temperature': 0.2, 'chat_template_kwargs': {'enable_thinking': False},
+    })
+    note = (result['choices'][0]['message'].get('content') or '').strip()
+    if not note:
+        raise RuntimeError('蕉彌沒有交回舊對話摘要，請重試。')
+    return note
+
+
+def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary=''):
     """Multi-turn conversational director with playful banter and local tool calling."""
     ensure_bonsai_warm()
     system = (
@@ -180,7 +216,41 @@ def chat(history, *, slots_summary='', seed=42):
         '3. 圖片編號固定為 @圖片1～@圖片8（目前桌上圖片：' + (slots_summary or '尚未指定') + '）。\n'
         '4. 當老大說可以準備開炒（或已經給出具體分鏡需求）時，除了回覆對話，也可以在回覆最後用 ```draft ... ``` 包出一份可直接貼進鐵板燒開炒的完整劇本（含 @圖片N 綁定與逐鏡設計）。'
     )
-    messages = [{'role': 'system', 'content': system}] + list(history or [])
+    if kitchen_setup is not None:
+        system += (
+            '\n你在原本的點單對話內工作。以下資料是使用者目前選的設定，依其內容規劃。'
+            '\n' + kitchen_setup +
+            '\n粗點子先回一份可拍的分鏡，後續要求則更新當前版本。'
+            '\n每次交付或更新拍攝稿時，先簡短回覆，再用獨立行 ```draft 和 ``` 包住完整稿。'
+            '\n最新訊息若本身就是完整提示詞，而且使用者沒有要求修改，只回 @KEEP_PROMPT。'
+            '\n資訊詢問可以直接回答。你只交稿，開炒由畫面上的使用者操作觸發。'
+        )
+    original = list(history or [])
+    recent = original.copy()
+    removed = 0
+
+    def base_messages():
+        context = system
+        if summary:
+            context += '\n舊對話摘要（拍攝欄位以目前設定為準）：\n' + summary
+        return [{'role': 'system', 'content': context}] + recent
+
+    messages = base_messages()
+    if kitchen_setup is not None:
+        while _token_count(messages, TOOLS) + REPLY_TOKENS > CONTEXT_SOFT_LIMIT:
+            if len(recent) <= 1:
+                raise ValueError('這次的設定、拍攝稿與訊息已超過 27B 的 24K 工作預算。請縮短本次輸入。')
+            # Keep the latest turns verbatim whenever they fit.
+            available = len(recent) - (4 if len(recent) > 4 else 1)
+            batch = recent[:min(available, 4)]
+            while _token_count(batch) > CONTEXT_SOFT_LIMIT - 2048 and len(batch) > 1:
+                batch.pop()
+            if _token_count(batch) > CONTEXT_SOFT_LIMIT - 2048:
+                raise ValueError('單則舊訊息超過摘要預算。')
+            summary = _summarize(batch, summary)
+            removed += len(batch)
+            recent = recent[len(batch):]
+            messages = base_messages()
     trace = []
     reply = ''
     for step in range(5):
@@ -188,7 +258,7 @@ def chat(history, *, slots_summary='', seed=42):
             'model': 'bonsai27b',
             'messages': messages,
             'stream': False,
-            'max_tokens': 1536,
+            'max_tokens': REPLY_TOKENS,
             'temperature': 0.85,
             'top_p': 0.95,
             'seed': seed + step,
@@ -197,13 +267,9 @@ def chat(history, *, slots_summary='', seed=42):
             'tool_choice': 'auto',
             'chat_template_kwargs': {'enable_thinking': False},
         }
-        req = urllib.request.Request(
-            f'{BASE}/v1/chat/completions',
-            data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-            headers={'Content-Type': 'application/json'},
-        )
-        with OPENER.open(req, timeout=120) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        if kitchen_setup is not None and _token_count(messages, TOOLS) + REPLY_TOKENS > CONTEXT_SOFT_LIMIT:
+            raise ValueError('27B 的工具回覆超過本輪工作預算。')
+        data = _json_request('/v1/chat/completions', payload)
         msg = data['choices'][0]['message']
         tcs = msg.get('tool_calls') or []
         if not tcs:
@@ -218,10 +284,46 @@ def chat(history, *, slots_summary='', seed=42):
             except json.JSONDecodeError:
                 targs = {}
             res = run_tool(tname, targs)
+            if kitchen_setup is not None:
+                if tname == 'query_film_library' and 'items' in res:
+                    res = {'items': [{k: item[k] for k in ('id', 'name', 'label', 'tags') if k in item}
+                                     for item in res['items'] if isinstance(item, dict)][:4]}
+                candidate = json.dumps(res, ensure_ascii=False)
+                # Search results are ephemeral. Only retain results that fit this turn.
+                if _token_count(messages + [{'role': 'tool', 'content': candidate}], TOOLS) + REPLY_TOKENS + 256 > CONTEXT_SOFT_LIMIT:
+                    res = {'error': '結果過長，請用更窄的關鍵字。'}
             trace.append({'tool': tname, 'args': targs})
             messages.append({
                 'role': 'tool',
                 'tool_call_id': tc.get('id', f'call_{step}'),
                 'content': json.dumps(res, ensure_ascii=False),
             })
-    return {'reply': reply, 'trace': trace}
+    if not reply:
+        raise RuntimeError('蕉彌沒有交回回覆，請重試。')
+    result = {'reply': reply, 'trace': trace}
+    if kitchen_setup is not None:
+        result.update(summary=summary, removed_turns=removed)
+    return result
+
+
+def kitchen_chat(body):
+    """Handle a turn in the existing kitchen composer."""
+    history = body.get('history')
+    if not isinstance(history, list) or not history:
+        raise ValueError('缺少有效的點單內容。')
+    for turn in history:
+        if (not isinstance(turn, dict) or turn.get('role') not in ('user', 'assistant')
+                or not isinstance(turn.get('content'), str)):
+            raise ValueError('點單紀錄格式不正確。')
+    if history[-1]['role'] != 'user' or len(history[-1]['content']) > 30000:
+        raise ValueError('單次點單最多 30000 字。')
+    current = [{'role': turn['role'], 'content': turn['content']} for turn in history]
+    setup = json.dumps({
+        '共同設定': str(body.get('shared', '')),
+        '預載組合': str(body.get('preset', ''))[:200],
+        '畫面比例': str(body.get('aspect', '')),
+        '目前秒數': str(body.get('seconds', 'auto'))[:20],
+        '當前待開炒稿': str(body.get('draft', '')),
+    }, ensure_ascii=False)
+    return chat(current, slots_summary=str(body.get('slots_summary', ''))[:1200], kitchen_setup=setup,
+                summary=str(body.get('summary', ''))[:12000])

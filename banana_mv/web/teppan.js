@@ -1,5 +1,10 @@
 // 蕉彌鐵板燒：對話式點單。對話紀錄由專案狀態重建，所以重新整理或換手機都能往回捲。
 const $ = id => document.getElementById(id);
+let directorEnabled = false;
+let directorTurns = [];
+let directorSummary = '';
+let compactedTurns = 0;
+let directorThinking = false;
 const storageKey = 'banana_teppan_job';
 const pendingKey = 'banana_teppan_pending';
 const SLOT_COUNT = 8;
@@ -692,6 +697,10 @@ function buildMessages() {
       }
     }
   }
+  for (const turn of directorTurns) {
+    nodes.push(bubble(turn.role === 'user' ? 'user' : 'bot', [para(turn.content)]));
+  }
+  if (directorThinking) nodes.push(bubble('bot', [para('蕉彌正在想這場要怎麼拍…')]));
   if (pendingOrder && (!job || canOrder())) {
     nodes.push(bubble('user', [el('span', {className: 'tag', text: pendingOrder.hung ? '掛單中' : '點單'}), para(pendingOrder.menu)]));
     const actions = el('div', {className: 'actions'}, [
@@ -708,7 +717,7 @@ function renderChat() {
   const dishes = job?.kitchen?.dishes ?? [];
   const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.length, job?.kitchen,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => [job.segments[i]?.preview, job.segments[i]?.status, Boolean(job.segments[i]?.prompt)]))),
-    pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
+    directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
     job?.pending_takes, job?.retake, job?.kitchen?.cast_log?.length, (job?.segments ?? []).map(seg => seg.draft?.length ?? 0),
     job?.clip_upscale, job?.current_master, job?.selection_revision,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => (job.segments[i]?.takes ?? []).map(t => [t.id, t.status, Boolean(t.download_2k)]))))]);
@@ -829,8 +838,8 @@ function editMenu(attempt) {
   render();
   $('menu').focus();
 }
-async function placeOrder(menu) {
-  pendingOrder = {menu, seconds: dishSeconds(), action: nextAction(), hung: false, estimate: ''};
+async function placeOrder(menu, seconds = dishSeconds()) {
+  pendingOrder = {menu, seconds, action: nextAction(), hung: false, estimate: ''};
   savePending();
   clearTimeout(estimateTimer);
   estimateSerial++;
@@ -855,6 +864,9 @@ async function cookPending() {
   const action = !job ? 'start' : nextAction();
   const ok = await perform(action, {menu: order.menu, seconds: order.seconds});
   if (ok) {
+    directorTurns = [];
+    directorSummary = '';
+    compactedTurns = 0;
     pendingOrder = null;
     savePending();
     render();
@@ -1066,11 +1078,82 @@ async function projects() {
   render();
 }
 
+function directorOrderSeconds(message) {
+  const m = message.match(/(?:拍|改(?:成|為)?|做(?:成)?|片長(?:要|為|是)?|給我)\s*(\d+(?:\.\d+)?)\s*秒/);
+  const value = Number(m?.[1]);
+  return value >= 6 && value <= 180 ? value : null;
+}
+async function directorOrder(message) {
+  const direct = message.match(/^(?:直接生成|直接開炒|直接開拍)[：:\s]+([\s\S]+)$/)
+    ?? message.match(/^([\s\S]+?)[\r\n]+(?:直接生成|直接開炒|直接開拍)[。！!]?$/);
+  const command = /^(?:(?:用)?這版\s*)?(?:開炒|開拍|直接開炒|直接生成|直接開拍|生成|開始生成)[。！!]?$/;
+  if (direct || command.test(message)) {
+    if (direct) await placeOrder(direct[1].trim());
+    if (!pendingOrder) return showFeedback('先跟蕉彌聊一版，或貼上要生成的提示詞。');
+    $('menu').value = '';
+    autoGrow();
+    return cookPending();
+  }
+
+  const oldDraft = pendingOrder?.menu ?? '';
+  const seconds = directorOrderSeconds(message);
+  const userTurn = {role: 'user', content: message};
+  const history = [...directorTurns, userTurn];
+  directorTurns = history;
+  directorThinking = pending = true;
+  $('menu').value = '';
+  autoGrow();
+  showFeedback('');
+  render();
+  let draft;
+  try {
+    const result = await api('api/film/kitchen/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Banana-Control': 'teppan-chat'},
+      body: JSON.stringify({
+        history: history.slice(compactedTurns), summary: directorSummary,
+        draft: oldDraft, shared: $('shared').value, preset: activePreset,
+        aspect: job?.request?.aspect ?? $('aspect').value,
+        seconds: seconds ?? dishSeconds(),
+        slots_summary: imageReferences().map(ref => {
+          const item = !job ? localSlots[ref.slot - 1] : null;
+          return '@圖片' + ref.slot + (item?.name ? '＝' + item.name : '');
+        }).join('、')
+      })
+    }, '蕉彌想劇本');
+    const reply = result.reply.trim();
+    directorSummary = result.summary ?? directorSummary;
+    compactedTurns += result.removed_turns ?? 0;
+    const keep = reply === '@KEEP_PROMPT';
+    const block = reply.match(/^```draft\s*\r?\n([\s\S]*?)^\s*```\s*$/im);
+    draft = keep ? message : block?.[1].trim();
+    directorTurns = [...history, {role: 'assistant', content: keep
+      ? '收到完整拍攝稿。可以直接開炒，或告訴我想調整哪裡。'
+      : block ? reply.replace(block[0], '').trim() || '這版分鏡好了。' : reply}];
+    if (seconds !== null) {
+      $('seconds').value = String(seconds);
+      if (pendingOrder) pendingOrder.seconds = seconds;
+      savePending();
+      syncPills();
+    }
+  } catch (error) {
+    directorTurns = history.slice(0, -1);
+    $('menu').value = message;
+    autoGrow();
+    showFeedback(error.message);
+  } finally {
+    directorThinking = pending = false;
+    render();
+  }
+  if (draft) await placeOrder(draft, seconds ?? dishSeconds());
+}
+
 $('menu-form').onsubmit = event => {
   event.preventDefault();
   const menu = $('menu').value.trim();
   if (!menu || !canOrder()) return;
   if (job && CAST_COMMAND.test(menu)) return castOrder(menu);
+  if (directorEnabled) return directorOrder(menu);
   placeOrder(menu);
 };
 $('menu').addEventListener('keydown', event => {
@@ -1141,6 +1224,9 @@ $('restore-project').onchange = () => {
   }
 };
 $('new-project').onclick = () => {
+  directorTurns = [];
+  directorSummary = '';
+  compactedTurns = 0;
   clearTimeout(timer);
   localStorage.removeItem(storageKey);
   job = null;
@@ -1262,6 +1348,7 @@ async function checkRestart() {
   if (restarting) return;
   try {
     const health = await readHealth();
+    directorEnabled = health.teppan_chat === true;
     restartState = {available: Boolean(health.restart_available), busy: Boolean(health.busy)};
     if (health.instance) {
       // 丹爐換了一個新的執行個體（重啟過）：這支手機記得的桌不自動打開，預設新開一桌。

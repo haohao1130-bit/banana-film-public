@@ -76,6 +76,21 @@ class Handler(colab.Handler):
         if self.path == '/api/5070/switch':
             from banana_mv.room_switch import switch
             return switch(self, 'mv', app.backend, app.GPU_LOCK)
+        if self.path == "/api/film/kitchen/chat":
+            if not same_origin_control(self.headers, "teppan-chat"):
+                return self.send_error(403)
+            if not app.GPU_LOCK.acquire(blocking=False):
+                return self.send_json({"error": "蕉彌正在開炒，請等這道菜完成。"}, 409)
+            from film_v2 import teppan_agent
+            try:
+                return self.send_json(teppan_agent.kitchen_chat(self.body_json()))
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
+                return self.send_json({"error": str(error)}, 400)
+            finally:
+                try:
+                    teppan_agent.stop_bonsai()
+                finally:
+                    app.GPU_LOCK.release()
         if self.path != "/api/film/restart":
             return super().do_POST()
         if not same_origin_control(self.headers, "film-restart"):
@@ -135,6 +150,7 @@ class Handler(colab.Handler):
                 "service": "banana-film",
                 "engine": "colab_film",
                 "variant": "rtx5070-fdrive",
+                "teppan_chat": True,
                 "port": app.backend.PORT,
                 "data_root": str(app.backend.DATA.resolve()),
                 "version": SERVER_BUILD,
