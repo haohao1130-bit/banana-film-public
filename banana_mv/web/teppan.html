@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=compact-1">
-  <script defer src="teppan.js?v=compact-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=meter-1">
+  <script defer src="teppan.js?v=meter-1"></script>
 </head>
 <body>
   <div class="app">
@@ -90,7 +90,9 @@
         </svg>
       </div>
       <div class="counter-copy">
-        <h1 id="title">蕉彌鐵板燒</h1>
+        <div class="counter-title"><h1 id="title">蕉彌鐵板燒</h1>
+          <span id="director-meter" class="director-meter" role="status" hidden><span id="director-phase"></span><span id="director-time" aria-hidden="true"></span></span>
+        </div>
         <p id="project-title" hidden></p>
         <p id="status" role="status">鐵板就位</p>
         <div id="comfy-progress" hidden>

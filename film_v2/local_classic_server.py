@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 from http.server import ThreadingHTTPServer
@@ -59,6 +60,17 @@ SERVER_INSTANCE = uuid.uuid4().hex
 
 RESTART_LAUNCHER = os.environ.get("BANANA_FILM_RESTART_LAUNCHER")
 LIVE_PROGRESS = LiveProgress()
+TEPPAN_STATUS = ('idle', time.monotonic())
+
+
+def set_teppan_status(phase):
+    global TEPPAN_STATUS
+    TEPPAN_STATUS = (phase, time.monotonic())
+
+
+def teppan_status():
+    phase, since = TEPPAN_STATUS
+    return {'phase': phase, 'seconds': int(time.monotonic() - since)}
 
 
 class Handler(colab.Handler):
@@ -83,14 +95,18 @@ class Handler(colab.Handler):
                 return self.send_json({"error": "蕉彌正在開炒，請等這道菜完成。"}, 409)
             from film_v2 import teppan_agent
             try:
-                return self.send_json(teppan_agent.kitchen_chat(self.body_json()))
-            except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
+                try:
+                    result = teppan_agent.kitchen_chat(self.body_json(), progress=set_teppan_status)
+                finally:
+                    set_teppan_status('releasing')
+                    teppan_agent.stop_bonsai()
+                set_teppan_status('ready')
+                return self.send_json(result)
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                set_teppan_status('error')
                 return self.send_json({"error": str(error)}, 400)
             finally:
-                try:
-                    teppan_agent.stop_bonsai()
-                finally:
-                    app.GPU_LOCK.release()
+                app.GPU_LOCK.release()
         if self.path != "/api/film/restart":
             return super().do_POST()
         if not same_origin_control(self.headers, "film-restart"):
@@ -151,6 +167,7 @@ class Handler(colab.Handler):
                 "engine": "colab_film",
                 "variant": "rtx5070-fdrive",
                 "teppan_chat": True,
+                "teppan_status": teppan_status(),
                 "port": app.backend.PORT,
                 "data_root": str(app.backend.DATA.resolve()),
                 "version": SERVER_BUILD,

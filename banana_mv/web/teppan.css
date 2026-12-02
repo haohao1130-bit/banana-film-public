@@ -277,3 +277,12 @@ a.btn.primary { color: var(--ink); }
   .mobile-settings { display: inline; }
   #profile { display: none; }
 }
+
+.counter-title { display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; row-gap: 2px; }
+.counter-title h1 { white-space: nowrap; }
+.director-meter { display: inline-flex; align-items: center; gap: 4px; border-radius: 12px; padding: 2px 6px;
+  color: var(--muted); background: var(--panel); font-size: .7rem; white-space: nowrap; }
+.director-meter::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.director-meter[data-tone="active"] { color: var(--gold); }
+.director-meter[data-tone="ready"] { color: #a5d8a9; }
+.director-meter[data-tone="error"] { color: #ffb4a6; }

@@ -205,9 +205,11 @@ def _summarize(history, summary):
     return note
 
 
-def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary=''):
+def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', progress=lambda phase: None):
     """Multi-turn conversational director with playful banter and local tool calling."""
+    progress('loading')
     ensure_bonsai_warm()
+    progress('context')
     system = (
         '你是「蕉彌鐵板燒」的 27B 首席執行導演，個性有主見、幽默、愛跟老大（使用者）聊天抬槓！\n'
         '規則：\n'
@@ -269,12 +271,14 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary=''):
         }
         if kitchen_setup is not None and _token_count(messages, TOOLS) + REPLY_TOKENS > CONTEXT_SOFT_LIMIT:
             raise ValueError('27B 的工具回覆超過本輪工作預算。')
+        progress('thinking')
         data = _json_request('/v1/chat/completions', payload)
         msg = data['choices'][0]['message']
         tcs = msg.get('tool_calls') or []
         if not tcs:
             reply = (msg.get('content') or '').strip()
             break
+        progress('tools')
         messages.append(msg)
         for tc in tcs:
             fn = tc.get('function', {})
@@ -306,7 +310,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary=''):
     return result
 
 
-def kitchen_chat(body):
+def kitchen_chat(body, progress=lambda phase: None):
     """Handle a turn in the existing kitchen composer."""
     history = body.get('history')
     if not isinstance(history, list) or not history:
@@ -326,4 +330,4 @@ def kitchen_chat(body):
         '當前待開炒稿': str(body.get('draft', '')),
     }, ensure_ascii=False)
     return chat(current, slots_summary=str(body.get('slots_summary', ''))[:1200], kitchen_setup=setup,
-                summary=str(body.get('summary', ''))[:12000])
+                summary=str(body.get('summary', ''))[:12000], progress=progress)

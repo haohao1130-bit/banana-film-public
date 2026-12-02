@@ -5,6 +5,8 @@ let directorTurns = [];
 let directorSummary = '';
 let compactedTurns = 0;
 let directorThinking = false;
+let directorStatus = {phase: 'idle'};
+let directorRequestFailed = false;
 const storageKey = 'banana_teppan_job';
 const pendingKey = 'banana_teppan_pending';
 const SLOT_COUNT = 8;
@@ -1106,7 +1108,10 @@ async function directorOrder(message) {
   const userTurn = {role: 'user', content: message};
   const history = [...directorTurns, userTurn];
   directorTurns = history;
+  directorRequestFailed = false;
+  directorStatus = {phase: 'connecting'};
   directorThinking = pending = true;
+  renderDirectorMeter();
   $('menu').value = '';
   autoGrow();
   showFeedback('');
@@ -1143,12 +1148,15 @@ async function directorOrder(message) {
       syncPills();
     }
   } catch (error) {
+    directorRequestFailed = true;
     directorTurns = history.slice(0, -1);
     $('menu').value = message;
     autoGrow();
     showFeedback(error.message);
   } finally {
     directorThinking = pending = false;
+    directorStatus = {phase: directorRequestFailed ? 'error' : 'ready'};
+    renderDirectorMeter();
     render();
   }
   if (draft) await placeOrder(draft, seconds ?? dishSeconds());
@@ -1350,11 +1358,30 @@ function renderRestart() {
   button.title = working || restartState.busy ? '蕉彌還在忙，請先停爐或等這道炒完。'
     : '重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌，舊的桌可從「繼續之前的桌」打開。';
 }
+function renderDirectorMeter() {
+  const meter = $('director-meter');
+  meter.hidden = !directorEnabled;
+  const phase = directorRequestFailed ? 'error' : directorStatus.phase;
+  const labels = {idle: '待命', connecting: '送出中', loading: '載入 27B', context: '整理上下文',
+    thinking: '推理中', tools: '查資料', releasing: '釋放顯存', ready: '已回覆',
+    error: '回覆失敗', offline: '後端未回應'};
+  const active = ['connecting', 'loading', 'context', 'thinking', 'tools', 'releasing'].includes(phase);
+  meter.dataset.tone = phase === 'error' || phase === 'offline' ? 'error'
+    : active ? 'active' : phase === 'ready' ? 'ready' : 'idle';
+  $('director-phase').textContent = labels[phase] ?? labels.idle;
+  $('director-time').textContent = active && Number.isInteger(directorStatus.seconds)
+    ? directorStatus.seconds + 's' : '';
+}
+
 async function checkRestart() {
   if (restarting) return;
   try {
     const health = await readHealth();
     directorEnabled = health.teppan_chat === true;
+    const status = health.teppan_status;
+    if (status && (!directorThinking || !['idle', 'ready', 'error'].includes(status.phase))) {
+      directorStatus = status;
+    }
     restartState = {available: Boolean(health.restart_available), busy: Boolean(health.busy)};
     if (health.instance) {
       // 丹爐換了一個新的執行個體（重啟過）：這支手機記得的桌不自動打開，預設新開一桌。
@@ -1366,7 +1393,9 @@ async function checkRestart() {
     }
   } catch {
     restartState = {available: false, busy: false};
+    if (directorEnabled) directorStatus = {phase: 'offline'};
   }
+  renderDirectorMeter();
   renderRestart();
 }
 $('restart-kitchen').onclick = async () => {
