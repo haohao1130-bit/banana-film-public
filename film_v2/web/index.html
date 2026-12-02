@@ -28,6 +28,16 @@ a{color:#f4d18a}progress{width:100%;height:13px}footer{padding:20px 5vw;color:#a
 <section class="panel stack"><h2>① 故事與拍攝設定</h2>
 <label>作品名稱<input id="project" placeholder="夜班的信（選填）"></label>
 <label>故事與方向<textarea id="story" rows="8" maxlength="30000" placeholder="深夜，一名快遞員把信交給管理員。信封突然自己滑回桌中央……"></textarea></label>
+<details id="teppan-agent-panel" style="border:1px solid #5a4a2a;border-radius:10px;padding:10px;background:#1a1b20">
+  <summary style="cursor:pointer;font-weight:700">🎙️ 蕉彌鐵板燒 27B 執行導演（可聊天抬槓・自動翻圖庫）</summary>
+  <p class="muted" style="margin:6px 0">先選好下方 @圖片1～@圖片8，再直接跟 27B 聊劇情或吐槽運鏡；聊定後一鍵帶入故事框開炒！</p>
+  <div id="teppan-chat-log" style="max-height:240px;overflow:auto;background:#111216;border:1px solid #333;border-radius:8px;padding:8px;margin-bottom:8px;white-space:pre-wrap;font-size:13px"></div>
+  <div style="display:flex;gap:8px">
+    <input id="teppan-chat-input" placeholder="例如：@圖片1 小巫 @圖片2 小貓，小浣偷吃鳳凰蛋，我要 LIVE ASSAULT 風格！" style="flex:1">
+    <button id="teppan-chat-send" type="button">送出抬槓</button>
+    <button id="teppan-apply-draft" type="button" hidden>🔥 帶入故事框</button>
+  </div>
+</details>
 <div><h3>參考圖片（九格固定編號）</h3><span class="muted">故事用 @圖片1、@圖片2 指定人物或場景。可以不選圖。</span></div>
 <div class="uploads" id="uploads"></div>
 <div class="inline"><label>影片上限<select id="length"><option value="15">15 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="90">90 秒</option><option value="120">120 秒</option><option value="180">180 秒</option></select></label>
@@ -56,4 +66,52 @@ a{color:#f4d18a}progress{width:100%;height:13px}footer{padding:20px 5vw;color:#a
 </section></main>
 <footer class="wrap">BANANA FILM 5070 STUDIO · Port 8195 · 上傳：F:\BANANA_FILM_5070_STUDIO\Media\library · 成片：F:\BANANA_FILM_5070_STUDIO\Media\videos · 不覆寫 MV。</footer>
 <script src="/app.js"></script>
+<script>
+(() => {
+  const log = document.getElementById('teppan-chat-log');
+  const input = document.getElementById('teppan-chat-input');
+  const send = document.getElementById('teppan-chat-send');
+  const apply = document.getElementById('teppan-apply-draft');
+  const story = document.getElementById('story');
+  if (!log || !input || !send) return;
+  const history = [];
+  let lastDraft = '';
+  function append(who, text) {
+    log.textContent += (log.textContent ? '\n\n' : '') + who + '：\n' + text;
+    log.scrollTop = log.scrollHeight;
+  }
+  send.onclick = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    send.disabled = true;
+    append('老大', text);
+    history.push({role: 'user', content: text});
+    try {
+      const r = await fetch('/api/film-v2/teppan-chat', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({history})
+      });
+      const data = await r.json();
+      if (!r.ok || data.error) throw new Error(data.error || r.statusText);
+      const tools = (data.trace || []).map(t => `[翻庫 ${t.tool}(${JSON.stringify(t.args || {})})]`).join('\n');
+      const reply = data.reply || '';
+      history.push({role: 'assistant', content: reply});
+      append('27B 導演', (tools ? tools + '\n' : '') + reply);
+      const m = /```(?:draft|markdown|text)?\s*([\s\S]*?)```/i.exec(reply);
+      if (m && m[1].trim()) {
+        lastDraft = m[1].trim();
+        apply.hidden = false;
+      }
+    } catch (e) {
+      append('系統', '呼叫失敗：' + e.message);
+    } finally {
+      send.disabled = false;
+    }
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send.onclick(); } });
+  apply.onclick = () => { if (lastDraft && story) { story.value = lastDraft; story.focus(); } };
+})();
+</script>
 </body></html>

@@ -86,7 +86,19 @@ class Handler(WebHandler):
             if not path.startswith("/api/film-v2/"):
                 return self.send_error(404)
             body = self.body_json()
+            if path == "/api/film-v2/teppan-chat":
+                from film_v2 import teppan_agent
+                return self.send_json(teppan_agent.chat(
+                    body.get("history", []),
+                    slots_summary=body.get("slots_summary", ""),
+                ))
+            if path == "/api/film-v2/teppan-stop":
+                from film_v2 import teppan_agent
+                teppan_agent.stop_bonsai()
+                return self.send_json({"ok": True})
             if path == "/api/film-v2/start":
+                from film_v2 import teppan_agent
+                teppan_agent.stop_bonsai()
                 return self.send_json(service.start(body), 202)
             if path == "/api/film-v2/approve":
                 return self.send_json(service.approve(body["id"], body.get("revision"),
