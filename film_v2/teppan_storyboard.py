@@ -35,8 +35,14 @@ def _write(root, table, data):
 def status(root, table):
     with LOCK:
         data = _read(root, table)
-        if data and data['state'] == 'writing' and table not in RUNNING:
-            data['state'] = 'interrupted'
+        if data and data['state'] == 'writing':
+            previous = data.pop('previous', None)
+            if table not in RUNNING:
+                if previous:
+                    return dict(previous, error='新版沒寫成，保留原稿。寫稿已中斷。')
+                data['state'] = 'interrupted'
+            elif previous:
+                return dict(previous, state='writing', error='')
         return data
 
 
@@ -273,10 +279,14 @@ def _run(root, table, data, gpu_lock, outline_only):
         build_request(plan)
         data['state'] = 'ready'
     except Exception as exc:
-        data.update(state='failed', error=str(exc))
+        if previous := data.get('previous'):
+            data = dict(previous, error=f'新版沒寫成，保留原稿。{exc}')
+        else:
+            data.update(state='failed', error=str(exc))
     finally:
         with LOCK:
             try:
+                data.pop('previous', None)
                 _write(root, table, data)
             finally:
                 RUNNING.discard(table)
@@ -290,6 +300,8 @@ def begin(root, body, gpu_lock):
         existing = _read(root, table)
         if table in RUNNING:
             raise ValueError('正在寫這桌的分鏡。')
+        if existing and existing['state'] == 'writing' and existing.get('previous'):
+            existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
         if action == 'stale':
             if existing and existing['state'] in ('outlined', 'ready'):
                 existing['state'] = 'stale'
@@ -302,7 +314,7 @@ def begin(root, body, gpu_lock):
                 raise ValueError('這桌沒有待續的分鏡。')
             data = existing
         else:
-            history = existing['history'] if existing else []
+            history = list(existing['history']) if existing else []
             if existing:
                 history.append(existing['current'])
             if action == 'revise':
@@ -329,6 +341,8 @@ def begin(root, body, gpu_lock):
                 raise ValueError('未知的分鏡操作。')
             plan['version'] = uuid.uuid4().hex
             data = {'state': 'writing', 'current': plan, 'history': history}
+            if existing and existing['state'] in ('outlined', 'ready', 'stale'):
+                data['previous'] = existing
         if not gpu_lock.acquire(blocking=False):
             raise ValueError('GPU 正忙，請等目前的工作完畢。')
         try:
@@ -359,6 +373,7 @@ def build_request(plan):
         parts.append('\n'.join(lines))
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'])
+    request.pop('composer_seconds', None)
     request['prompt'] = '\n\n'.join(filter(None, (request['kitchen_shared_setup'], menu)))
     if len(request['prompt']) > 30000:
         raise ValueError('拍攝稿與共同設定超過 30000 字。')
