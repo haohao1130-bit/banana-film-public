@@ -351,3 +351,11 @@ a.btn.primary { color: var(--ink); }
 .chat-activity { display: flex; align-items: center; gap: 8px; margin: 12px 6px 4px; color: var(--muted); font-size: .83rem; }
 .chat-activity[data-waiting="true"] .typing { display: none; }
 @media (prefers-reduced-motion: reduce) { .chat-activity .typing i { animation: none; } }
+
+@media (max-width: 540px) {
+  .counter:has(> .hardware-meter[open]:not([hidden])) > .hardware-meter { display: contents; }
+  .counter > .hardware-meter[open] > summary { grid-column: 4; grid-row: 1; align-self: start; }
+  .counter > .hardware-meter[open] > .hardware-detail {
+    position: static; grid-column: 1 / -1; grid-row: 3; width: auto; z-index: auto;
+  }
+}
