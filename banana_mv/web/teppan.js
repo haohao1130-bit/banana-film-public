@@ -287,14 +287,13 @@ async function appendReferences(files) {
   }
 }
 $('add-image').onclick = event => {
-  if (!canOrder()) {
-    event.preventDefault();
-    return;
-  }
+  event.preventDefault();
+  if (!canOrder()) return;
   pickTarget = job ? 'append' : null;
   const picker = $('image-picker');
   picker.multiple = true;
   picker.value = '';
+  picker.click();
 };
 $('add-image').addEventListener('keydown', event => {
   if (!['Enter', ' '].includes(event.key)) return;
