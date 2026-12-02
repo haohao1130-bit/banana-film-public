@@ -197,6 +197,7 @@ def _usable_kitchen_reply(choice):
 
 CONTEXT_SOFT_LIMIT = 24000
 REPLY_TOKENS = 1536
+KITCHEN_REPLY_TOKENS = 4096
 
 
 def _json_request(path, payload, timeout=120):
@@ -232,6 +233,7 @@ def _summarize(history, summary):
 
 def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', progress=lambda phase: None):
     """Multi-turn conversational director with playful banter and local tool calling."""
+    reply_tokens = KITCHEN_REPLY_TOKENS if kitchen_setup is not None else REPLY_TOKENS
     progress('loading')
     ensure_bonsai_warm()
     progress('context')
@@ -280,7 +282,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
 
     messages = base_messages()
     if kitchen_setup is not None:
-        while _token_count(messages, TOOLS) + REPLY_TOKENS > CONTEXT_SOFT_LIMIT:
+        while _token_count(messages, TOOLS) + reply_tokens > CONTEXT_SOFT_LIMIT:
             if len(recent) <= 1:
                 raise ValueError('這次的設定、拍攝稿與訊息已超過 27B 的 24K 工作預算。請縮短本次輸入。')
             # Keep the latest turns verbatim whenever they fit.
@@ -302,7 +304,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             'model': 'bonsai27b',
             'messages': messages,
             'stream': False,
-            'max_tokens': REPLY_TOKENS,
+            'max_tokens': reply_tokens,
             'temperature': 0.55 if kitchen_setup is not None else 0.85,
             'top_p': 0.95,
             'seed': seed + step,
@@ -311,7 +313,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             'tool_choice': 'auto',
             'chat_template_kwargs': {'enable_thinking': False},
         }
-        if kitchen_setup is not None and _token_count(messages, TOOLS) + REPLY_TOKENS > CONTEXT_SOFT_LIMIT:
+        if kitchen_setup is not None and _token_count(messages, TOOLS) + reply_tokens > CONTEXT_SOFT_LIMIT:
             raise ValueError('27B 的工具回覆超過本輪工作預算。')
         progress('thinking')
         data = _json_request('/v1/chat/completions', payload)
@@ -344,7 +346,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
                                      for item in res['items'] if isinstance(item, dict)][:4]}
                 candidate = json.dumps(res, ensure_ascii=False)
                 # Search results are ephemeral. Only retain results that fit this turn.
-                if _token_count(messages + [{'role': 'tool', 'content': candidate}], TOOLS) + REPLY_TOKENS + 256 > CONTEXT_SOFT_LIMIT:
+                if _token_count(messages + [{'role': 'tool', 'content': candidate}], TOOLS) + reply_tokens + 256 > CONTEXT_SOFT_LIMIT:
                     res = {'error': '結果過長，請用更窄的關鍵字。'}
             trace.append({'tool': tname, 'args': targs})
             messages.append({
