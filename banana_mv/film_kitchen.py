@@ -210,6 +210,12 @@ def update(body, action):
                 current['attempts'].append(attempt)
             else:
                 dishes.append({'attempts': [attempt]})
+            if job['request'].get('teppan_h3_27b'):
+                # This is a new, user-authored kitchen order, not the versioned
+                # storyboard confirmed through storyboard-cook. Retain the
+                # existing legacy new/repeat workflow without misusing the
+                # original four-ACT 27B batch or its version receipts.
+                job['request']['teppan_h3_27b'] = False
 
         cfg = app.backend.project_config(job['request'])
         originals = [app.backend.safe_child(app.job_dir(job['id']), rel) for rel in job['sources']['images']]
