@@ -175,7 +175,6 @@ function clearSlots() {
   localSlots = Array(SLOT_COUNT).fill(null);
 }
 function addImages(files) {
-  if (files.length) showFeedback('');
   for (const file of files) {
     const free = localSlots.indexOf(null);
     if (free < 0) {
@@ -184,12 +183,13 @@ function addImages(files) {
     }
     localSlots[free] = fileSlot(file);
   }
-  renderReferences();
+  render();
 }
 function setSlot(index, file) {
   releaseSlot(localSlots[index]);
   localSlots[index] = file ? fileSlot(file) : null;
-  renderReferences();
+  if (!file) saveTable();
+  render();
 }
 function renderReferences() {
   const refs = imageReferences();
@@ -243,8 +243,13 @@ function takePicked() {
   const picker = $('image-picker');
   const files = [...picker.files];
   if (!files.length) return;
+  const target = pickTarget;
+  pickTarget = null;
+  picker.value = '';
+  showFeedback('');
   const images = files.filter(file => /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
   if (images.length < files.length) showFeedback('只支援 PNG、JPG、WebP 圖片；其他格式已略過。');
+  if (!images.length) return;
   if (job) {
     // 開桌後：這張圖給換角指令用（取代@圖片N／新增）。
     releaseSlot(castImage);
@@ -254,14 +259,25 @@ function takePicked() {
     renderReferences();
     return;
   }
-  if (pickTarget !== null && images[0]) setSlot(pickTarget, images[0]);
+  if (target !== null) setSlot(target, images[0]);
   else addImages(images);
-  pickTarget = null;
-  picker.value = '';
 }
-$('add-image').onclick = () => openPicker();
+$('add-image').onclick = event => {
+  if (!canOrder()) {
+    event.preventDefault();
+    return;
+  }
+  pickTarget = null;
+  const picker = $('image-picker');
+  picker.multiple = !job;
+  picker.value = '';
+};
+$('add-image').addEventListener('keydown', event => {
+  if (!['Enter', ' '].includes(event.key)) return;
+  event.preventDefault();
+  $('add-image').click();
+});
 $('image-picker').addEventListener('change', takePicked);
-$('image-picker').addEventListener('input', takePicked);
 
 /* ---------- @ 選圖 ---------- */
 function bindImageMentions(field, fieldLabel) {

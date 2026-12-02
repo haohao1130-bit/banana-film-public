@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
   <link rel="stylesheet" href="teppan.css?v=hardware-1">
-  <script defer src="teppan.js?v=hardware-1"></script>
+  <script defer src="teppan.js?v=image-slots-1"></script>
 </head>
 <body>
   <div class="app">
@@ -149,9 +149,9 @@
         <button id="menu-image-add" class="chip image-add" type="button" hidden>加入參考圖</button>
       </div>
       <div class="composer-row">
-        <button id="add-image" type="button" class="round" aria-label="加入參考圖">
+        <label id="add-image" for="image-picker" tabindex="0" role="button" class="round" aria-label="加入參考圖">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
+        </label>
         <button id="open-shared" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-shared">
           <span>共同設定</span><span id="shared-count" class="chip-badge">0</span>
         </button>
