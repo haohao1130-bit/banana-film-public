@@ -1070,7 +1070,7 @@ async function perform(action, fields = {}) {
       job = updated;
       localStorage.setItem(storageKey, id);
     }
-    showFeedback('');
+    showFeedback(action === 'stop' ? updated.message : '');
     await sync(id);
     $('chat').scrollTop = $('chat').scrollHeight;
     return true;

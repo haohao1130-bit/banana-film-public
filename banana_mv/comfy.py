@@ -74,7 +74,7 @@ def active_prompt(job_id, prompt_id=None):
 
 def interrupt_active(job_id):
     with _active_lock:
-        row = _active.pop(job_id, None)
+        row = _active.get(job_id)
     if not row:
         return 'cancel_requested'
     cfg, prompt_id = row
