@@ -6,6 +6,7 @@ import re
 import threading
 import uuid
 
+from banana_mv.shooting_rules import MOTION_COVERAGE_ZH, TRADITIONAL_CHINESE
 from film_v2 import teppan_agent as agent
 
 LOCK = threading.RLock()
@@ -65,7 +66,7 @@ STORYBOARD_CRAFT_RULES = (
     '【電影級分鏡鐵律】：\n'
     '1. 硬體規格服從：480p/576p/720p 只是渲染解析度，嚴禁把「480p低畫質、噪點、鬼影」寫進畫風！畫風一律寫高質感電影光影與真實物理細節。\n'
     '2. 禁止名稱幻覺：「蕉彌鐵板燒」只是軟體名，除非故事明確要求餐廳料理，否則嚴禁出現鐵板燒、廚房或食物；必須根據角色真實服裝（若附參考圖須仔細觀察髮型、刺繡長袍、佛珠、流蘇等）與主題設計契合的電影場景。\n'
-    '3. 六維動作與運鏡展開：action 寫明具體肢體力學（起勢、重心沉移、手橋接觸/卸力/閃避、反擊因果、服裝配件與環境風塵連動），camera 寫明明確焦段、機位高度與運動路徑（如 20mm 貼地滑軌仰拍、50mm 越肩特寫、甩鏡反打），cut 寫明段內時間區間與動作進行中切點（Match-on-Action）。'
+    '3. 六維動作與運鏡展開：action 寫明動作主體、方向、節奏、接觸前後的變化及環境反應，camera 寫明景別、焦段、機位高度與運動路徑，cut 寫明段內時間區間與動作進行中切點（Match-on-Action）。'
 )
 
 
@@ -146,7 +147,7 @@ def _ask(system, context, slot_images=None):
     guide = agent.auto_matched_style_guide(json.dumps(context, ensure_ascii=False))
     full_system = (
         system + '\n請只輸出單一合法 JSON 物件，不要加任何前後說明文字。\n'
-        + STORYBOARD_CRAFT_RULES + guide
+        + TRADITIONAL_CHINESE + '\n' + STORYBOARD_CRAFT_RULES + '\n' + MOTION_COVERAGE_ZH + guide
     )
     user_msg = {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}
     messages = agent._attach_vision_to_messages(

@@ -9,6 +9,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from banana_mv.shooting_rules import MOTION_COVERAGE_ZH, TRADITIONAL_CHINESE
+
 BONSAI_ROOT = Path(r'F:\AI\BANANABONSAI')
 MODEL = 'Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf'
 MMPROJ = 'Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf'
@@ -91,6 +93,13 @@ if (KB_DIR / 'lora_library.json').is_file():
         LORA_LIBRARY.update(json.loads((KB_DIR / 'lora_library.json').read_text(encoding='utf-8')))
     except Exception:
         pass
+
+
+# Combine machine-local presets with the common framing rule at load time.
+CAMERA_STYLES = {
+    key: dict(style, motion_coverage=MOTION_COVERAGE_ZH)
+    for key, style in CAMERA_STYLES.items() if isinstance(style, dict)
+}
 
 
 TOOLS = [
@@ -417,10 +426,10 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
         '必須根據圖片中人物的真實性別、髮型、服裝剪裁、刺繡圖騰與配件（如佛珠、流蘇、外套、鞋款）來描寫動作與物理慣性，嚴禁憑角色名字瞎猜！'
         '未指定場景時，請依角色服裝氣質與主題設計最具電影感的實景（如古剎青石武道場、狂風落葉迴廊、雲霧山巔等）。\n'
         '3. 【拒絕流水帳與複讀機】：每一鏡必須推進全新動作，嚴禁相鄰鏡頭重複同樣的句型或「拳頭碰拳頭」。'
-        '必須寫出具體招式力學（起勢、重心沉移、手橋接觸或閃避卸力、反擊、衣袍髮絲與環境風塵的物理連動）與明確焦段機位（如 20mm 貼地滑軌仰拍、50mm 越肩手橋特寫、甩鏡反打）。\n'
+        '寫出誰或什麼在移動、往哪裡移動、速度如何變化、接觸後有什麼可見反應，並交代景別、焦段與機位。\n'
         '4. 【純聊天 vs 俐落交稿】：若使用者只是閒聊或問問題，你可以幽默有主見地陪他聊天抬槓；'
         '但只要使用者給了拍攝主題或修改指令，正文最多只寫 1 句俐落確認（40 字以內，禁止廢話說教、禁止條列解釋設定），立刻在下方給出 ```draft ... ``` 完整分鏡稿！\n'
-        + THINKING_RULE
+        + '\n' + TRADITIONAL_CHINESE + '\n' + MOTION_COVERAGE_ZH + THINKING_RULE
     )
     if kitchen_setup is not None:
         system += (
@@ -430,7 +439,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
             '\n- 第一行固定寫：「【規格】：480p, 9:16, 30s (10s/段), 8 步」（數值嚴格依使用者要求與目前設定填寫）。'
             '\n- 接著寫獨立一行「【共同設定】」，列出 @圖片N＝角色＝SN 綁定與真實外觀重點、聲線設定、具體電影級場景、光影與環境動態（無台詞打鬥請註明無對白，只保留環境風聲、衣袍破風、拳腳接觸與呼吸勁響，勿讓角色亂開口說話；若有台詞則標明 S1/S2 台詞）。'
             '\n- 分段標題獨立成行，用全片絕對時間，例如「【0:00 - 0:10】 — 起勢：山風欲來」、「【0:10 - 0:20】 — 聽橋：連消帶打」、「【0:20 - 0:30】 — 破陣：寸勁定乾坤」。從 0:00 開始連續不重疊，最後等於全片總秒數。'
-            '\n- 每段內安排 3～4 個精準鏡頭，每鏡寫明段內時間、焦段機位運動、角色具體肢體招式與互動因果、服裝配件與風塵光影物理反應，並在動作進行中切鏡（Match-on-Action），中間段段尾停在未完成的動勢交棒給下一段第一鏡無縫接續！'
+            '\n- 每段內安排 3～4 個精準鏡頭，每鏡寫明段內時間、焦段機位運動、角色或物件的具體位移與互動因果、服裝配件與風塵光影物理反應，並在動作進行中切鏡（Match-on-Action），中間段段尾停在未完成的動勢交棒給下一段第一鏡無縫接續！'
             '\n- 最新訊息若本身已是完整提示詞且未要求修改，只回 @KEEP_PROMPT。'
         )
     original = list(history or [])
