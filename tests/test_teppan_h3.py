@@ -67,6 +67,14 @@ class TestTeppanH3(unittest.TestCase):
             self.assertEqual(events, ['write_0', 'write_1', 'write_2', 'write_3', 'unload'])
             self.assertEqual(job['h3_prep']['status'], 'ready')
 
+    def test_unbound_cast_with_dynamic_picture_addition_is_blocked(self):
+        job = self.make_job()
+        job['shared_setup'] = 'S6＝老人\n白髮老人，深色長袍'
+        job['request']['cast_fitting'] = True
+        job['segments'][0]['director_plan']['event'] += '\nS6走向門口'
+        with self.assertRaisesRegex(ValueError, '新增角色圖'):
+            teppan_h3.prepare_all(job, {'guides': {'ref': '/unused'}}, [], lambda *_a: prompt())
+
     def test_cjk_prose_rejected(self):
         job = self.make_job()
         text = prompt().replace('A person walks toward a door.', '主角走向門。')
