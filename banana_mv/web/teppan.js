@@ -87,6 +87,7 @@ let localSlots = Array(SLOT_COUNT).fill(null);
 let presets = [], activePreset = '';
 let pendingOrder = loadPending();
 let chatSignature = '';
+let lastActionableStoryboard = '';
 let castImage = null, sharedDirty = false;   // 開桌後換角用的新圖；共同設定框是否有尚未儲存的修改
 const CAST_COMMAND = /^\s*(?:(?:取代|替換|換掉|移除|刪除)\s*[@＠]|新增\s*(?:\n|$))/;
 
@@ -819,6 +820,9 @@ function buildMessages(previews) {
       }
     }
   }
+  for (const turn of directorTurns) {
+    nodes.push(bubble(turn.role === 'user' ? 'user' : 'bot', [para(turn.content)]));
+  }
   if (storyboard?.current.outline) {
     const plan = storyboard.current;
     const actions = [];
@@ -838,9 +842,6 @@ function buildMessages(previews) {
       el('div', {className: 'actions'}, actions)]));
   } else if (storyboard?.error) {
     nodes.push(bubble('bot', [para(storyboard.error), btn('重試大綱', () => storyboardAction('resume'))]));
-  }
-  for (const turn of directorTurns) {
-    nodes.push(bubble(turn.role === 'user' ? 'user' : 'bot', [para(turn.content)]));
   }
   if (!storyboard && pendingOrder && (!job || canOrder())) {
     nodes.push(bubble('user', [el('span', {className: 'tag', text: pendingOrder.hung ? '掛單中' : '點單'}), para(pendingOrder.menu)]));
@@ -891,11 +892,16 @@ function renderChat() {
   const playing = [...$('footage-content').querySelectorAll('video')].some(video => !video.paused);
   if (playing && !idle.has(status ?? 'kitchen_ready')) return;   // 正在看毛片時不打斷，下一輪再更新
   chatSignature = signature;
+  const actionable = storyboard?.current.outline && !storyboardSettingsChanged() &&
+    (storyboard.state === 'outlined' || (storyboard.state === 'ready' && !storyboard.current.job_id));
+  const nextActionable = actionable ? storyboard.current.version + ':' + storyboard.state : '';
+  const newStoryboardAction = Boolean(nextActionable && nextActionable !== lastActionableStoryboard);
+  lastActionableStoryboard = nextActionable;
   const previews = [];
   $('messages').replaceChildren(...buildMessages(previews));
   $('footage-content').replaceChildren(...(previews.length ? previews : [para('這桌還沒有毛片。')]));
   $('open-footage').textContent = previews.length ? '毛片 ' + previews.length : '毛片';
-  if (nearBottom) chat.scrollTop = chat.scrollHeight;
+  if (nearBottom || newStoryboardAction) chat.scrollTop = chat.scrollHeight;
 }
 function renderTray() {
   const dishes = job?.kitchen?.dishes ?? [];
