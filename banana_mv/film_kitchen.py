@@ -316,6 +316,19 @@ def edit_cast(body, action):
                     raise ValueError(f'找不到 @圖片{value}，目前只有 {count} 張參考圖。')
             command, operation, number, new_count = None, 'shared', None, count
             reply = '共同設定已更新，下一段開始照新的設定拍。'
+        elif action == 'attach_reference':
+            if count >= limit:
+                raise ValueError('參考圖已滿。')
+            asset_id = body.get('image')
+            if not isinstance(asset_id, str) or not asset_id:
+                raise ValueError('缺少參考圖片。')
+            asset = app.backend.asset(asset_id)
+            if asset.get('kind') != 'image':
+                raise ValueError('參考素材必須是圖片。')
+            image = app.backend.safe_child(app.backend.LIBRARY, asset['file'])
+            command, operation, number, new_count = None, 'add', count + 1, count + 1
+            text = display
+            reply = f'已加入 @圖片{number}。'
         else:
             command = body.get('command', '')
             parsed = teppan_cast.parse(command) if isinstance(command, str) else None

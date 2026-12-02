@@ -254,6 +254,7 @@ function takePicked() {
   const images = files.filter(file => /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
   if (images.length < files.length) showFeedback('只支援 PNG、JPG、WebP 圖片；其他格式已略過。');
   if (!images.length) return;
+  if (job && target === 'append') return appendReferences(images);
   if (job) {
     // 開桌後：這張圖給換角指令用（取代@圖片N／新增）。
     releaseSlot(castImage);
@@ -266,14 +267,33 @@ function takePicked() {
   if (target !== null) setSlot(target, images[0]);
   else addImages(images);
 }
+async function appendReferences(files) {
+  if (!job || !canOrder()) return;
+  const id = job.id;
+  pending = true;
+  render();
+  try {
+    for (const file of files) {
+      const asset = await api('api/upload', {method: 'POST',
+        headers: {'X-Filename': encodeURIComponent(file.name)}, body: await file.arrayBuffer()}, '上傳參考圖');
+      job = await post('film/kitchen/attach_reference', {id, image: asset.id}, '加入圖片槽');
+    }
+    showFeedback('');
+  } catch (error) {
+    showFeedback(error.message);
+  } finally {
+    pending = false;
+    render();
+  }
+}
 $('add-image').onclick = event => {
   if (!canOrder()) {
     event.preventDefault();
     return;
   }
-  pickTarget = null;
+  pickTarget = job ? 'append' : null;
   const picker = $('image-picker');
-  picker.multiple = !job;
+  picker.multiple = true;
   picker.value = '';
 };
 $('add-image').addEventListener('keydown', event => {
@@ -948,7 +968,7 @@ function render() {
     : '下一道想拍什麼？（換角：＋放圖，打「取代@圖片N」）';
   if ($('menu').disabled) closeMenuMention();
   $('add-image').hidden = Boolean(job) && !canOrder();
-  $('add-image').setAttribute('aria-label', job ? '放一張換角用的新圖' : '加入參考圖');
+  $('add-image').setAttribute('aria-label', '加入參考圖');
   $('stop').hidden = !job || idle.has(status);
   $('stop').disabled = pending;
   $('new-project').hidden = (!job && !tableId) || working;
