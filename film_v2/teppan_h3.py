@@ -213,12 +213,16 @@ def prepare_all(job, cfg, originals, write_prompt):
             if prompt_file.is_file() and receipt_file.is_file() and not seg.get('refresh_prompt'):
                 try:
                     receipt = json.loads(receipt_file.read_text(encoding='utf-8'))
-                    if receipt.get('fingerprint') == fingerprint:
-                        prompt = prompt_file.read_text(encoding='utf-8')
-                        validate_generated(prompt, job, seg)
-                        cached = True
                 except (OSError, ValueError, KeyError, TypeError):
-                    cached = False
+                    receipt = {}
+                if receipt.get('fingerprint') == fingerprint:
+                    prompt = prompt_file.read_text(encoding='utf-8')
+                    try:
+                        validate_generated(prompt, job, seg)
+                    except ValueError as error:
+                        raise ValueError('已保存的 27B H3 稿件驗證失敗；保留原檔不自動覆蓋：'
+                                         + str(error)) from error
+                    cached = True
             if not cached:
                 if seg.get('status') == 'done':
                     raise ValueError('完成片段的 27B 稿件版本不符，禁止直接覆寫成品。')
