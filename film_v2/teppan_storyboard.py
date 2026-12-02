@@ -373,7 +373,8 @@ def build_request(plan):
         lines.append('段尾接續：' + act['ending'])
         parts.append('\n'.join(lines))
     menu = '\n\n'.join(parts)
-    request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'])
+    request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
+                   teppan_h3_27b=True)
     request['storyboard_estimated_seconds'] = request.pop('composer_seconds', 'auto') == 'auto'
     request['prompt'] = '\n\n'.join(filter(None, (request['kitchen_shared_setup'], menu)))
     if len(request['prompt']) > 30000:
@@ -391,7 +392,6 @@ def cook(root, body, start):
         if plan.get('job_id'):
             return {'id': plan['job_id']}
         req = build_request(plan)
-    agent.stop_bonsai()
     with LOCK:
         data = _read(root, table)
         if not data or data['state'] != 'ready' or body.get('version') != data['current']['version']:

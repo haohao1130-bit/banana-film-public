@@ -1,0 +1,241 @@
+"""Bonsai 27B-only H3 staging for confirmed Teppan storyboards.
+
+The entire batch is written and checked before cast fitting or H3 generation.
+A failed stage never falls back to the 9B rewrite node.
+"""
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+
+from banana_mv import server as app
+from banana_mv.direction_contract import authored_dialogue, validate_authored_dialogue, validate_h3_sections
+from banana_mv.film_continuity import fit_chain5_delivery, motion_prefix, opens_with_cut, previous_clip_index
+from banana_mv.scene_state import atomic_json
+from film_v2 import teppan_agent as agent
+
+
+WRITER_ID = 'bonsai27b-h3-batch-v1'
+_CJK = re.compile(r'[\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af]')
+_DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
+_SHOT = re.compile(r'\[Shot\s+\d+\]')
+_AUTHORED_SHOT = re.compile(r'鏡頭\s+\d+\s*[｜|]')
+
+
+def _jpeg_data_url(image):
+    buffer = io.BytesIO()
+    image.convert('RGB').save(buffer, format='JPEG', quality=88)
+    return 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+
+
+def rewrite_bonsai(_cfg, system, parts, request_id):
+    """Reuse the already warm Bonsai llama-server, not the chat agent's tool loop."""
+    content = []
+    for kind, value in parts:
+        if kind == 'text':
+            content.append({'type': 'text', 'text': str(value)})
+        elif kind == 'image':
+            content.append({'type': 'image_url', 'image_url': {'url': _jpeg_data_url(value)}})
+        else:
+            raise ValueError('27B H3 收到不支援的提示詞素材。')
+    instructions = (
+        '\nH3 DELIVERABLE CONTRACT: Return ONLY the six native H3 sections, with '
+        'the English field names in canonical order and [Shot N] markers. '
+        'Translate the approved event into observable English blocking, motion, camera '
+        'and sound. Do not invent, remove or reassign any shots, characters, dialogue, '
+        'props, cut points or outcomes. Replace abstract choreography and technical '
+        'jargon with visible body mechanics, camera placement and reactions. '
+        'Directions and cinematography must be in English. Keep Chinese only where '
+        'it is an explicitly commissioned spoken line inside <d>...</d>, or an '
+        'established character proper name; never silently translate or omit dialogue. '
+        'The local task seconds override any obsolete total-second wording in the '
+        'approved commission. Picture indices in the request have already been mapped '
+        'by Python; do not shift them again. <Picture 1> when marked as a future '
+        'continuation frame is not a speaking actor. No markdown fences.'
+    )
+    response = agent._json_request('/v1/chat/completions', {
+        'model': 'bonsai27b',
+        'messages': [{'role': 'system', 'content': system + instructions},
+                     {'role': 'user', 'content': content}],
+        'max_tokens': 8192, 'temperature': .35, 'top_p': .9, 'min_p': .05,
+        'cache_prompt': True,
+        'chat_template_kwargs': {'enable_thinking': True},
+        'reasoning_budget_tokens': 1024,
+        'reasoning_budget_message': agent.BUDGET_MESSAGE,
+    }, timeout=300)
+    choices = response.get('choices') or []
+    if not choices:
+        raise ValueError('27B 沒有回傳 H3 內容。')
+    choice = choices[0]
+    if choice.get('finish_reason') == 'length':
+        raise ValueError('27B H3 六欄稿被輸出上限截斷。')
+    result = choice.get('message', {}).get('content')
+    if not isinstance(result, str) or not result.strip():
+        raise ValueError('27B H3 六欄稿為空，可能只輸出了思考內容。')
+    return result
+
+
+def _known_names(job, seg):
+    fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
+    return {m.group(1) for m in re.finditer(
+        r'(?m)^\s*<Picture\s+\d+>\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
+    )}
+
+
+def _locked_lines(job, seg):
+    if job['request'].get('sound_mode') == 'ambient':
+        return []
+    return authored_dialogue(
+        seg['director_plan']['event'],
+        seg.get('fixed_reference_settings') or job.get('shared_setup') or '',
+    )
+
+
+def validate_generated(prompt, job, seg, locks=None):
+    """Fail on incomplete or misbound prompts; preserve exact authored speech."""
+    from banana_mv import film
+
+    validate_h3_sections(prompt)
+    film.validate_film_format(prompt, seg['seconds'], job['request']['sound_mode'])
+    locks = _locked_lines(job, seg) if locks is None else locks
+    validate_authored_dialogue(prompt, locks)
+    if len(_SHOT.findall(prompt)) != len(_AUTHORED_SHOT.findall(seg['director_plan']['event'])):
+        raise ValueError('27B H3 鏡數和已確認中文分鏡不同，不得合鏡或擅自增鏡。')
+    if (job['request'].get('mode') == 'chain'
+            and previous_clip_index(seg) is not None and not opens_with_cut(job, seg)):
+        definitions = prompt.partition('summary:')[0]
+        if re.search(r'<Subject\s+\d+>[^\n]*<Picture\s+1>', definitions):
+            raise ValueError('尾幀 Picture 1 僅供接續，不能指派為角色。')
+
+    for match in _DIALOGUE.finditer(prompt):
+        if _CJK.search(match[1]) and not any(
+                _CJK.search(lock['line']) and lock['line'] in match[1] for lock in locks):
+            raise ValueError('27B 產生未經指定的中文台詞；不允許自行新增或翻譯台詞。')
+    prose = _DIALOGUE.sub('', prompt)
+    for name in sorted(_known_names(job, seg), key=len, reverse=True):
+        prose = prose.replace(name, '')
+    conflict = _CJK.search(prose)
+    if conflict:
+        raise ValueError('H3 英文稿含中文導演描述（僅原角色名與指定 <d> 台詞可保留）：'
+                         + prose[max(0, conflict.start()-14):conflict.start()+25])
+
+
+def _fingerprint(job, seg, originals, hashes, guide_hash):
+    values = {
+        'writer': WRITER_ID,
+        'storyboard_version': job['request']['storyboard_version'],
+        'segment': seg['index'], 'event': seg['director_plan']['event'],
+        'fixed': seg.get('fixed_reference_settings') or job.get('shared_setup') or '',
+        'seconds': seg['seconds'], 'frames': seg['frames'],
+        'model_frames': seg['model_frames'], 'mode': job['request']['mode'],
+        'sound': job['request']['sound_mode'],
+        'style': job['request']['visual_style'],
+        'intensity': job['request']['intensity'],
+        'genres': job['request'].get('genres', []),
+        'references': [(str(p), hashes[str(p)]) for p in originals],
+        'guide_sha256': guide_hash,
+    }
+    data = json.dumps(values, sort_keys=True, ensure_ascii=False).encode('utf-8')
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_text_atomic(path, text):
+    temp = path.with_suffix('.tmp')
+    temp.write_text(text, encoding='utf-8')
+    temp.replace(path)
+
+
+def _unload_verified():
+    agent.stop_bonsai()
+    if agent._port_in_use(agent.PORT) or (agent._PROC is not None and agent._PROC.poll() is None):
+        raise RuntimeError('Bonsai 27B 未完全卸載，禁止將 H3 工作送進 ComfyUI。')
+
+
+def prepare_all(job, cfg, originals, write_prompt):
+    """Prepare every current ACT using one warm 27B session; no GPU work here."""
+    if not job['request'].get('teppan_h3_27b') or not job['request'].get('storyboard_version'):
+        raise ValueError('未確認 27B 分鏡版本。')
+    if job['request'].get('manual_h3'):
+        raise ValueError('手動 H3 模式不應進入 27B 備稿。')
+    from banana_mv import film_kitchen
+    from banana_mv.comfy import check_cancelled
+
+    attempt = film_kitchen.latest(job)
+    indices = attempt.get('clips', [])
+    if not indices or len(set(indices)) != len(indices):
+        raise ValueError('27B 備稿缺少有效 ACT 清單。')
+    segments = [job['segments'][i] for i in indices]
+    if len(segments) != len(job['segments']):
+        raise ValueError('確認分鏡應一次完整備稿，禁止只交付部分 ACT。')
+    for seg in segments:
+        if seg.get('manual_h3_prompt'):
+            raise ValueError('27B 開炒不接受混用手動原生 H3 提示詞。')
+        if opens_with_cut(job, seg):
+            seg['opening_transition'] = 'cut'
+        if fit_chain5_delivery(job, seg, motion_prefix(job, seg)):
+            seg['refresh_prompt'] = True
+            seg.pop('prompt_id', None)
+    app.write_state(job)
+    guide = Path(cfg['guides']['ref'])
+    if not guide.is_file():
+        raise ValueError('缺少 MiniMax H3 提示詞指南，無法讓 27B 正確轉譯。')
+    guide_hash = hashlib.sha256(guide.read_bytes()).hexdigest()
+    hashes = {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in originals}
+    work = app.job_dir(job['id'])
+    job['status'] = 'preparing_h3'
+    job['h3_prep'] = {'writer': WRITER_ID, 'completed': 0, 'total': len(segments)}
+    app.write_state(job)
+    success = False
+    try:
+        agent.ensure_bonsai_warm()
+        for seg in segments:
+            check_cancelled(cfg)
+            index = seg['index']
+            prompt_file = work / f'{index:02d}_prompt_v1.txt'
+            receipt_file = work / f'{index:02d}_prompt_27b.json'
+            fingerprint = _fingerprint(job, seg, originals, hashes, guide_hash)
+            cached = False
+            if prompt_file.is_file() and receipt_file.is_file() and not seg.get('refresh_prompt'):
+                try:
+                    receipt = json.loads(receipt_file.read_text(encoding='utf-8'))
+                    if receipt.get('fingerprint') == fingerprint:
+                        prompt = prompt_file.read_text(encoding='utf-8')
+                        validate_generated(prompt, job, seg)
+                        cached = True
+                except (OSError, ValueError, KeyError, TypeError):
+                    cached = False
+            if not cached:
+                if seg.get('status') == 'done':
+                    raise ValueError('完成片段的 27B 稿件版本不符，禁止直接覆寫成品。')
+                deferred = (job['request']['mode'] == 'chain'
+                            and previous_clip_index(seg) is not None
+                            and not opens_with_cut(job, seg))
+                prompt = write_prompt(cfg, job, seg, originals,
+                                      model_writer=rewrite_bonsai, deferred_tail=deferred)
+                validate_generated(prompt, job, seg)
+                _write_text_atomic(prompt_file, prompt)
+                atomic_json(receipt_file, {
+                    'writer': WRITER_ID, 'fingerprint': fingerprint,
+                    'storyboard_version': job['request']['storyboard_version'],
+                    'seconds': seg['seconds'], 'frames': seg['frames'],
+                    'reference_sha256': hashes,
+                })
+            seg.pop('refresh_prompt', None)
+            seg.pop('force_thinking', None)
+            job['h3_prep']['completed'] += 1
+            app.write_state(job)
+        check_cancelled(cfg)
+        _unload_verified()
+        success = True
+        job['h3_prep']['status'] = 'ready'
+        job['status'] = 'running'
+        app.write_state(job)
+    finally:
+        if not success:
+            try:
+                _unload_verified()
+            except Exception:
+                # A failed unload is itself an error; the worker must not queue H3.
+                pass

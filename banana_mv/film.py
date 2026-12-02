@@ -672,11 +672,11 @@ def kitchen_workflow_refs(job, seg, prompt, first, cfg=None):
     return [image for _, image in active], prompt
 
 
-def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=None,artifact_prefix=""):
+def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=None,artifact_prefix="",model_writer=None,deferred_tail=False):
     from banana_mv.direction_contract import authored_dialogue, validate_authored_dialogue
     from banana_mv.film_continuity import motion_prefix, opens_with_cut, previous_clip_index
 
-    req=job['request'];offset=int(bool(tail));brief=seg['director_plan']['event']
+    req=job['request'];offset=int(bool(tail) or deferred_tail);brief=seg['director_plan']['event']
     fixed=seg.get('fixed_reference_settings') or job.get('shared_setup','')
     if req.get('fixed_reference_version')==1 and not fixed:
         raise ValueError('當段缺少固定角色表與場景設定，請重新產生劇本。')
@@ -727,7 +727,8 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             'and physical continuity are preserved; honor any explicit commissioned scene or time transition.'
         ),
     }
-    authored_clip = seg.get('authored_clip_commission', req.get('authored_clip_commissions', False))
+    authored_clip = (seg.get('authored_clip_commission', req.get('authored_clip_commissions', False))
+                     or (req.get('teppan_h3_27b') and req.get('authored_act_commissions')))
     if seg['index'] > 0 and req.get('python_auto_handoff') and not authored_clip and not job.get('kitchen') and not cut:
         previous = job['segments'][seg['index'] - 1]['director_plan']['event'].splitlines()[-1]
         task['already_established'] = re.sub(r'<Picture (\d+)>',
@@ -752,18 +753,22 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
     task['genres']=[GENRES[g] for g in req.get('genres',[])]
     if motion_prefix(job, seg):
         task['motion_context']='The first five render frames continue the preceding clip and are trimmed before delivery. Continue its motion into this local event; do not replay the previous event. Context is not another actor or numbered Picture reference.'
-    if tail:task['continuity_reference']='<Picture 1> is the previous last frame anchored at frame zero. Continue from its exact composition, poses, and eyelines; this image is not another actor.'
+    if tail or deferred_tail:
+        task['continuity_reference']=('<Picture 1> is the previous final frame anchor provided only at H3 render time. '
+             'Continue the same ongoing scene and poses at the opening without replaying the previous event. '
+             'This is not an actor or a character reference.')
     if correction:task.update(original_prompt=base,local_correction=correction)
     text=json.dumps(task,ensure_ascii=False)
     guide=Path(cfg['guides']['ref']).read_text(encoding='utf-8')
     system=guide+'\n'+WRITER+'\n'+H3_SKILL_TIPS+'\n'+FILM_INTENSITY[req['intensity']]
     refs=([tail] if tail else [])+list(originals)
     withheld = {n + offset for n in hidden}
-    pictures = _pictures(refs) if not withheld else []
-    if withheld:
+    pictures = _pictures(refs) if not withheld and not deferred_tail else []
+    if withheld or deferred_tail:
         for n, path in enumerate(refs, 1):
-            if n not in withheld:
-                pictures.extend([('text', f'<Picture {n}>:'), _pictures([path])[1]])
+            picture_number = n + int(bool(deferred_tail))
+            if picture_number not in withheld:
+                pictures.extend([('text', f'<Picture {picture_number}>:'), _pictures([path])[1]])
     if dest:atomic_json(Path(dest)/(artifact_prefix+'repair_request.json'),{'system':system,'user':text})
     if seg.get('force_thinking'):
         # 使用者對卡住的這段按了「蕉彌開 Thinking 重寫」：只有這段開思考。
@@ -775,14 +780,22 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             from banana_mv.services import DEFAULTS
             call_cfg=dict(cfg,rewriter=dict(cfg['rewriter'],thinking=False,
                                             max_length=DEFAULTS['rewriter']['max_length']))
-        raw=app.backend.rewrite_local(call_cfg,system,[('text',text)]+pictures,uuid.uuid4().hex[:8])
+        try:
+            raw=(model_writer or app.backend.rewrite_local)(call_cfg,system,[('text',text)]+pictures,uuid.uuid4().hex[:8])
+        except (ValueError, RuntimeError, TimeoutError, OSError) as error:
+            if not model_writer:raise
+            target=Path(dest) if dest else app.job_dir(job['id'])
+            (target/(f'{artifact_prefix or str(seg["index"]).zfill(2)+"_"}rewrite_rejected_{attempt:02d}.txt')).write_text(str(error),encoding='utf-8')
+            if attempt==req['rewrite_retries']:raise
+            text+='\nReturn a complete corrected H3 prompt; the previous attempt failed: '+str(error)
+            continue
         target=Path(dest) if dest else app.job_dir(job['id'])
         (target/(f'{artifact_prefix or str(seg["index"]).zfill(2)+"_"}rewrite_raw_{attempt:02d}.txt')).write_text(raw,encoding='utf-8')
         try:
             if req.get('h3_validation_version')==1:
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
-            prompt = validate_film_format(normalize_prompt(raw,len(refs)),seg['seconds'],req['sound_mode'])
+            prompt = validate_film_format(normalize_prompt(raw,len(refs)+int(bool(deferred_tail))),seg['seconds'],req['sound_mode'])
             if withheld.intersection(int(n) for n in _PICTURE_TAG.findall(prompt)):
                 raise ValueError('Remove unavailable character reference pictures from the complete H3 prompt.')
             from banana_mv.direction_contract import fix_speaker_tags, speaker_missing
@@ -799,6 +812,9 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 validate_authored_dialogue(prompt, locks)
             except ValueError as warning:
                 logging.getLogger(__name__).warning('第 %d 段台詞提醒：%s', seg['index'] + 1, warning)
+            if model_writer:
+                from film_v2.teppan_h3 import validate_generated
+                validate_generated(prompt,job,seg,locks)
             return prompt
         except ValueError as error:
             # 記下退稿原因，才看得出為什麼一直重寫。
@@ -890,6 +906,8 @@ def declared_film_seconds(story):
 
 def start(req):
     req=dict(req)
+    if req.get('teppan_h3_27b') and not (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str)):
+        raise ValueError('27B H3 備稿只支援已確認版本的蕉彌鐵板燒分鏡。')
     if req.get('kitchen_mode'):
         shared = req.get('kitchen_shared_setup', '')
         if not isinstance(shared, str) or len(shared) > 12000:
@@ -1065,8 +1083,9 @@ def start(req):
     size=dimensions(req.get('aspect','16:9'),req.get('width'));out=output_dimensions(req.get('aspect','16:9'),req.get('width'))
     if not manual_plan:
         if not Path(cfg['guides']['ref']).is_file():raise ValueError('請先執行 Colab ② 下載 9B 與原生指南。')
-        app.preflight(cfg,{'encoder':{'class_type':'CLIPLoader','inputs':{'clip_name':cfg['rewriter']['model']}},
-                           'generate':{'class_type':'TextGenerate','inputs':{}}})
+        if not req.get('teppan_h3_27b'):
+            app.preflight(cfg,{'encoder':{'class_type':'CLIPLoader','inputs':{'clip_name':cfg['rewriter']['model']}},
+                               'generate':{'class_type':'TextGenerate','inputs':{}}})
     if not req['script_review']:
         app.preflight(cfg,app.build_workflow([r['comfy_name'] for r in rows],None,*size,124,'',0,
                                            **app.graph_options(req,6)))
@@ -1219,6 +1238,13 @@ def worker(job,cfg,originals,song=None,drive=None):
             film_kitchen.prepare(job, cfg, originals)
             check_cancelled(cfg)
             app.write_state(job)
+            if job['request'].get('teppan_h3_27b') and not kitchen.get('serving'):
+                if not job['segments'] or not film_kitchen.latest(job)['clips']:
+                    raise ValueError('27B 開炒沒有有效的已確認 ACT，拒絕改由 9B 規劃。')
+                from film_v2 import teppan_h3
+                teppan_h3.prepare_all(job,cfg,originals,write_prompt)
+                check_cancelled(cfg)
+                app.write_state(job)
             if not kitchen.get('serving'):
                 from banana_mv import cast_refs
                 from banana_mv.core import command
@@ -1274,7 +1300,9 @@ def worker(job,cfg,originals,song=None,drive=None):
                     seg.pop(field, None)
             tail=None;context_names=[];prefix=motion_prefix(job,seg)
             if fit_chain5_delivery(job, seg, prefix):
-                # 長度變了：舊稿（照 10 秒寫的）要重寫，佇列中的舊算圖也不能沿用。
+                if job['request'].get('teppan_h3_27b'):
+                    raise ValueError('27B 備稿後段長再次改動，禁止使用舊稿或回退 9B。')
+                # 長度變了：舊稿（照 10 秒寫的）要重寫，佇列中的舊算圖也不能沿用.
                 seg['refresh_prompt']=True;seg.pop('prompt_id',None);app.write_state(job)
             if prefix:
                 source=guide_source
@@ -1307,6 +1335,8 @@ def worker(job,cfg,originals,song=None,drive=None):
                     validate_manual_sound(normalize_prompt(prompt,len(originals)+int(bool(tail))),
                                          seg['seconds'],job['request']['sound_mode'])
                 else:
+                    if job['request'].get('teppan_h3_27b'):
+                        raise ValueError('27B 已驗收稿件遺失或失效，禁止自動呼叫 9B。')
                     prompt=write_prompt(cfg,job,seg,originals,tail)
                 prompt_file.write_text(prompt,encoding='utf-8')
                 seg.pop('prompt_id',None);seg.pop('refresh_prompt',None);seg.pop('force_thinking',None)
