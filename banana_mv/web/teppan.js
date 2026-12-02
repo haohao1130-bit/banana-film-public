@@ -1596,9 +1596,9 @@ async function directorOrder(message) {
     const block = reply.match(/^```draft\s*\r?\n([\s\S]*?)^\s*```\s*$/im);
     const parsedDraft = keep ? message : (block?.[1]?.trim() || '');
     const claimedDelivery = !parsedDraft && (
-      /(?:直接出完整稿|完整分鏡稿|已產生的稿|這版分鏡|改好了|改成\s*\d+\s*秒了)[：:！!。]?/m.test(reply)
+      /(?:直接出完整稿|(?:完整|最終)分鏡稿[^`\n]{0,40}|已產生的稿|這版分鏡|改好了|改成\s*\d+\s*秒了)[：:！!。]?/m.test(reply)
       || /^【(?:規格|共同設定|\d+:\d+)/m.test(reply)
-      || /\*\*完整[^*]*$/.test(reply)
+      || /\*\*(?:完整|最終)[^*]*$/.test(reply)
     );
     if (claimedDelivery) {
       throw new Error('蕉彌只回報要交稿但未附上完整分鏡區塊，上一版已保留；請重試。');

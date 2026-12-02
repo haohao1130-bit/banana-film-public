@@ -192,7 +192,7 @@ def _usable_kitchen_reply(choice):
         return False, 'empty'
     if len(re.findall(r'^\s*```', reply, re.M)) % 2:
         return False, 'unclosed_fence'
-    if reply.count('**') % 2 or re.search(r'(?:直接出完整稿|完整分鏡稿[：:]?\s*\*{0,2})$', reply):
+    if reply.count('**') % 2 or re.search(r'(?:直接出完整稿|(?:完整|最終)分鏡稿[^`\n]{0,40}[：:]?\s*\*{0,2})$', reply):
         return False, 'incomplete_draft'
     lines = [re.sub(r'^[-*\s]+', '', line).strip() for line in reply.splitlines()]
     lines = [line for line in lines if len(line) >= 8]
