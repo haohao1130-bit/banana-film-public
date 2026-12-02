@@ -832,8 +832,8 @@ function buildMessages(previews) {
       actions.push(btn('直接開火', () => prepareStoryboard(true)));
     } else if (['failed', 'interrupted'].includes(state)) {
       actions.push(btn('繼續備料', () => storyboardAction('resume')));
-    } else if (state === 'ready' && !plan.job_id) {
-      actions.push(btn('這版開炒', cookStoryboard, true));
+    } else if (canCookStoryboard(plan)) {
+      actions.push(btn('這版開炒', () => cookStoryboard(plan.version), true));
     }
     nodes.push(bubble('bot', [para('全片大綱'), para(plan.outline),
       para(state === 'stale' ? '內容已變更，請重新產生大綱。'
@@ -1281,7 +1281,8 @@ function renderStoryboard() {
   button.textContent = current ? `已產生的稿 ${current.acts.length}/${current.windows.length}` : '已產生的稿';
   if ($('storyboard').hidden) return;
   const view = current && [current, ...storyboard.history].find(p => p.version === storyboardShowVersion) || current;
-  const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job,
+  const canCook = canCookStoryboard(view);
+  const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job, canCook,
     job?.segments?.map(seg => seg.prompt)]);
   if (key === storyboardKey) return;
   storyboardKey = key;
@@ -1319,6 +1320,9 @@ function renderStoryboard() {
   const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
   pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
   if (slots.length) pane.append(para(slots.join('、'), 'meta'));
+  if (canCook) pane.append(el('div', {className: 'actions'}, [
+    btn('這版開炒', () => cookStoryboard(view.version), true)
+  ]));
   if (storyboard.history.length) {
     const versions = el('select', {attrs: {'aria-label': '分鏡版本'}});
     [current, ...storyboard.history.slice().reverse()].forEach((v, i) =>
@@ -1461,12 +1465,12 @@ function storyboardSettingsChanged() {
   const differs = (key, value) => settings[key] !== undefined && settings[key] !== value;
   return differs('kitchen_shared_setup', $('shared').value.trim()) || differs('aspect', $('aspect').value) ||
     differs('width', renderWidth) || differs('sampling_steps', Number($('steps').value)) ||
-    differs('mode', $('mode').value) || differs('sound_mode', $('sound').value) ||
+    differs('mode', $('mode').value === 'chain5' ? 'chain5' : 'chain') || differs('sound_mode', $('sound').value) ||
     differs('composer_seconds', $('seconds').value) ||
     (settings.composer_seconds === undefined && dishSeconds() !== 'auto' && differs('max_seconds', dishSeconds())) ||
     differs('rewriter_thinking', $('thinking').checked) ||
     differs('auto_cast_frames', $('cast-frames').checked) || differs('cast_fitting', $('cast-fitting').checked) ||
-    JSON.stringify(settings.image_slots.slice(0, images.length)) !== JSON.stringify(images);
+    images.some((image, index) => (settings.image_slots?.[index] ?? null) !== image);
 }
 async function blockChangedStoryboard() {
   if (!storyboardSettingsChanged()) return false;
@@ -1480,15 +1484,20 @@ async function prepareStoryboard(auto) {
   const version = storyboard?.current.version;
   if (await storyboardAction('prepare', {version})) storyboardAuto = auto ? version : null;
 }
-async function cookStoryboard() {
-  if (!canOrder() || job || storyboard?.state !== 'ready') return showFeedback('分鏡尚未確認完成，這版不能開炒。');
+function canCookStoryboard(plan) {
+  return Boolean(plan && plan === storyboard?.current && storyboard.state === 'ready' &&
+    !job && !plan.job_id && !storyboardSettingsChanged());
+}
+async function cookStoryboard(version = storyboard?.current?.version) {
+  if (!canOrder() || job || storyboard?.state !== 'ready' || storyboard.current.job_id ||
+      version !== storyboard.current.version) return showFeedback('分鏡尚未確認完成，這版不能開炒。');
   if (await blockChangedStoryboard()) return;
   if (storyboardShowVersion && storyboardShowVersion !== storyboard.current.version)
     return showFeedback('請切回目前版本，再確認開炒。');
   pending = true;
   render();
   try {
-    const result = await storyboardPost('storyboard-cook', {table: tableId, version: storyboard.current.version}, '開炒');
+    const result = await storyboardPost('storyboard-cook', {table: tableId, version}, '開炒');
     await sync(result.id);
     pendingOrder = null;
     savePending();
