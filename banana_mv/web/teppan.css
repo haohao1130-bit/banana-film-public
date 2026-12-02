@@ -362,3 +362,5 @@ a.btn.primary { color: var(--ink); }
 
 .footage .msg.wide { width: 100%; max-width: 100%; margin-top: 8px; }
 .footage video { max-width: 100%; }
+
+.footage .clip pre { max-height: none; overflow: visible; overflow-wrap: anywhere; }
