@@ -680,7 +680,7 @@ function castBubble(refs) {
     ])))
   ]);
 }
-function buildMessages(previews) {
+function buildMessages(footage) {
   const nodes = [];
   nodes.push(bubble('bot', [para(job
     ? '老闆歡迎回來！往上捲可以看這桌的點單紀錄。'
@@ -746,7 +746,7 @@ function buildMessages(previews) {
           }
           const preview = bubble('bot', children, 'wide');
           preview.id = `dish-preview-${d}-${v}`;
-          previews.push(preview);
+          footage.push(preview);
         }
         if (grabbed.length) nodes.push(castBubble(grabbed));
         if (!ready && lastDish && lastAttempt && working && !job.kitchen?.serving) {
@@ -810,7 +810,7 @@ function buildMessages(previews) {
         whole.disabled = !idleNow;
         redo.push(el('div', {className: 'actions'}, [whole]));
       }
-      previews.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
+      footage.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
         para('哪段不滿意？點那段的「✏️ 補拍這段」重炒，選好版本再重新上菜；也可以單段下載或升 2K 拿去剪。', 'meta'),
         ...redo], 'wide final'));
@@ -1549,12 +1549,10 @@ function applyDraftSetup(draft) {
   }
 }
 
-function commonSettingsUpdate(message) {
-  const match = message.match(/^更新共同設定[ \t：:]*\r?\n([\s\S]+)$/);
-  if (!match) return null;
+function commonSettingsUpdate(body) {
   const occupied = new Set(imageReferences().map(ref => ref.slot));
   const changes = [];
-  for (const row of match[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+  for (const row of body.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
     const binding = row.match(/^@圖片\s*([1-8])\s*[=＝]\s*([^=＝]+?)\s*[=＝]\s*(S[1-8])(?:\s*聲線)?$/i);
     const voice = row.match(/^(S[1-8])(?:\s*聲線)?\s*[=＝:：]\s*(.+)$/i);
     const scene = row.match(/^(?:共同|固定)?場景\s*[:：=＝]\s*(.+)$/);
@@ -1582,12 +1580,26 @@ function commonSettingsUpdate(message) {
 }
 
 async function directorOrder(message) {
-  if (!job && /^更新共同設定(?:[ \t：:]|\r?\n|$)/.test(message)) {
+  const setupCommand = message.match(/^(?:更新)?共同設定[ \t]*[：:]?[ \t]*(?:\r?\n([\s\S]*))?$/);
+  if (setupCommand) {
     try {
-      const updated = commonSettingsUpdate(message);
-      if (updated === null) return showFeedback('請在「更新共同設定」下一行填入內容。');
+      if (!setupCommand[1]?.trim()) return showFeedback('請在「共同設定」下一行填入內容。');
+      const updated = commonSettingsUpdate(setupCommand[1]);
       const changed = $('shared').value.trim() !== updated;
-      $('shared').value = updated;
+      if (changed && job) {
+        if (!canOrder()) return showFeedback('請先停爐，再更新共同設定。');
+        pending = true;
+        try {
+          await post('film/kitchen/shared', {id: job.id, shared: updated}, '儲存共同設定');
+          sharedDirty = false;
+          await sync(job.id);
+        } finally {
+          pending = false;
+          render();
+        }
+      } else {
+        $('shared').value = updated;
+      }
       directorTurns.push({role: 'user', content: message}, {
         role: 'assistant', content: changed ? '共同設定已寫入，可以打開確認。' : '共同設定已經是這個版本。'
       });
@@ -1597,6 +1609,7 @@ async function directorOrder(message) {
       }
       $('menu').value = '';
       autoGrow();
+      showFeedback('');
       saveTable();
       renderProjectOptions();
       render();
