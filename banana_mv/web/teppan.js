@@ -843,7 +843,7 @@ function buildMessages() {
   if (!storyboard && pendingOrder && (!job || canOrder())) {
     nodes.push(bubble('user', [el('span', {className: 'tag', text: pendingOrder.hung ? '掛單中' : '點單'}), para(pendingOrder.menu)]));
     const actions = el('div', {className: 'actions'}, [
-      btn('開炒', () => cookPending(), true),
+      btn(!job && directorEnabled && storyboardTiming(pendingOrder.menu) ? '查看大綱' : '開炒', () => cookPending(), true),
       pendingOrder.hung ? null : btn('掛單', () => { pendingOrder.hung = true; savePending(); render(); }),
       btn('收回改一下', () => { $('menu').value = pendingOrder.menu; pendingOrder = null; savePending(); autoGrow(); scheduleEstimate(); render(); $('menu').focus(); })
     ]);
@@ -1024,6 +1024,7 @@ async function placeOrder(menu, seconds = dishSeconds()) {
 async function cookPending() {
   if (!pendingOrder || !canOrder()) return;
   const order = pendingOrder;
+  if (!job && directorEnabled && storyboardTiming(order.menu)) return handoffDraft(order.menu);
   if (!job && !$('shared').value.trim()) {
     for (const turn of directorTurns) if (turn.role === 'user') applyChatBindings(turn.content);
     applyDraftSetup(order.menu);
@@ -1283,7 +1284,22 @@ function renderStoryboard() {
     pane.append(el('div', {className: 'actions'}, [para('全片秒數'), total, para('每段上限'), cap,
       btn('寫全片大綱', () => startStoryboard(Number(total.value), Number(cap.value)), true)]));
   }
-  if (!view) return;
+  if (!view) {
+    const clips = job?.segments ?? [];
+    if (!clips.length) {
+      pane.append(para('這桌還沒有分鏡。先跟蕉彌說你想拍什麼。'));
+      return;
+    }
+    for (const [index, clip] of clips.entries()) {
+      const row = el('details');
+      const prompt = clip.prompt;
+      row.append(el('summary', {text: '第 ' + (index + 1) + ' 段｜' + (clip.seconds ?? '—') + ' 秒'}));
+      row.append(para(clip.director_plan?.event || clip.brief || '尚無分鏡內容。'));
+      if (prompt) row.append(para(prompt), btn('複製 H3 提示詞', () => navigator.clipboard.writeText(prompt)));
+      pane.append(row);
+    }
+    return;
+  }
   const spec = view.settings;
   const resolution = spec.width > 854 || (spec.aspect !== '16:9' && spec.width > 480) ? 720 : 480;
   const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
@@ -1356,6 +1372,30 @@ async function storyboardAction(action, data = {}) {
     pending = false;
     render();
   }
+}
+function storyboardTiming(draft) {
+  const windows = [...draft.matchAll(/^[ \t]*【(\d{1,2}):([0-5]\d)[ \t]*[-–—－~～至][ \t]*(\d{1,2}):([0-5]\d)】/gm)];
+  if (!windows.length) return null;
+  let total = 0, longest = 0;
+  for (const window of windows) {
+    const start = Number(window[1]) * 60 + Number(window[2]);
+    const end = Number(window[3]) * 60 + Number(window[4]);
+    if (start !== total || end <= start) return null;
+    longest = Math.max(longest, end - start);
+    total = end;
+  }
+  const cap = [6, 10, 15].find(value => value >= longest);
+  return cap && total <= 300 ? {total, cap} : null;
+}
+async function handoffDraft(draft, seconds = dishSeconds()) {
+  const timing = storyboardTiming(draft);
+  if (!job) {
+    if (!$('shared').value.trim()) {
+      for (const turn of directorTurns) if (turn.role === 'user') applyChatBindings(turn.content);
+    }
+    applyDraftSetup(draft);
+  }
+  return startStoryboard(timing?.total ?? (seconds === 'auto' ? 30 : seconds), timing?.cap ?? 15, draft);
 }
 async function startStoryboard(total, cap, line = '') {
   if (job || pending) return;
@@ -1554,7 +1594,8 @@ async function directorOrder(message) {
   }
   if (draft && !storyboard) {
     if (!job) applyDraftSetup(draft);
-    await placeOrder(draft, seconds ?? dishSeconds());
+    if (!job) await handoffDraft(draft, seconds ?? dishSeconds());
+    else await placeOrder(draft, seconds ?? dishSeconds());
   }
   saveTable();
   renderProjectOptions();
