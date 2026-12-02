@@ -347,3 +347,7 @@ a.btn.primary { color: var(--ink); }
   .counter .head-actions { grid-row: 2; grid-column: 3 / -1; }
   .counter .head-controls { justify-content: flex-start; }
 }
+
+.chat-activity { display: flex; align-items: center; gap: 8px; margin: 12px 6px 4px; color: var(--muted); font-size: .83rem; }
+.chat-activity[data-waiting="true"] .typing { display: none; }
+@media (prefers-reduced-motion: reduce) { .chat-activity .typing i { animation: none; } }

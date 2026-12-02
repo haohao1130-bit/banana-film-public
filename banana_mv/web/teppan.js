@@ -814,15 +814,12 @@ function buildMessages() {
         : `分鏡 ${plan.acts.length}/${plan.windows.length}`, 'meta'),
       storyboard.error ? para(storyboard.error, 'meta') : null,
       el('div', {className: 'actions'}, actions)]));
-  } else if (storyboard?.state === 'writing') {
-    nodes.push(bubble('bot', [para('蕉彌正在寫大綱…')]));
   } else if (storyboard?.error) {
     nodes.push(bubble('bot', [para(storyboard.error), btn('重試大綱', () => storyboardAction('resume'))]));
   }
   for (const turn of directorTurns) {
     nodes.push(bubble(turn.role === 'user' ? 'user' : 'bot', [para(turn.content)]));
   }
-  if (directorThinking) nodes.push(bubble('bot', [para('蕉彌正在想這場要怎麼拍…')]));
   if (!storyboard && pendingOrder && (!job || canOrder())) {
     nodes.push(bubble('user', [el('span', {className: 'tag', text: pendingOrder.hung ? '掛單中' : '點單'}), para(pendingOrder.menu)]));
     const actions = el('div', {className: 'actions'}, [
@@ -834,7 +831,30 @@ function buildMessages() {
   }
   return nodes;
 }
+function renderChatActivity() {
+  const row = $('chat-activity');
+  const phase = directorStatus.phase;
+  const labels = {connecting: '送出中', loading: '載入 27B', context: '整理上下文',
+    thinking: '正在想怎麼拍', tools: '查資料', releasing: '釋放顯存', offline: '後端未回應'};
+  const plan = storyboard?.current;
+  let label = '';
+  if (directorThinking) label = labels[phase] || '正在想怎麼拍';
+  else if (storyboard?.state === 'writing') label = !plan.outline ? '正在寫大綱' : plan.revision
+    ? '正在修改 ACT ' + (plan.revision.act + 1)
+    : `正在備料 ${Math.min(plan.acts.length + 1, plan.windows.length)}/${plan.windows.length}`;
+  else if (job && !idle.has(job.status)) label = workingText().replace(/…$/, '');
+  const message = label ? '蕉彌 · ' + label : '';
+  const text = $('chat-activity-text');
+  if (text.textContent === message && row.hidden === !message) return;
+  const chat = $('chat');
+  const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
+  text.textContent = message;
+  row.hidden = !message;
+  row.dataset.waiting = String(phase === 'offline' && directorThinking);
+  if (nearBottom) chat.scrollTop = chat.scrollHeight;
+}
 function renderChat() {
+  renderChatActivity();
   const status = job?.status;
   const dishes = job?.kitchen?.dishes ?? [];
   const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.length, job?.kitchen,
@@ -1691,6 +1711,7 @@ function renderRestart() {
     : '重啟本機丹爐（ComfyUI 與短片服務）；重啟後會恢復已儲存的對話。';
 }
 function renderDirectorMeter() {
+  renderChatActivity();
   const meter = $('director-meter');
   meter.hidden = !directorEnabled;
   const phase = directorRequestFailed ? 'error' : directorStatus.phase;

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=header-compact-5">
-  <script defer src="teppan.js?v=storyboard-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=chat-activity-1">
+  <script defer src="teppan.js?v=chat-activity-1"></script>
 </head>
 <body>
   <div class="app">
@@ -127,6 +127,10 @@
         <select id="restore-project"><option value="">選擇專案</option></select>
       </label>
       <div id="messages"></div>
+      <div id="chat-activity" class="chat-activity" role="status" hidden>
+        <span id="chat-activity-text"></span>
+        <span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
     </main>
 
     <aside id="storyboard" class="storyboard" aria-label="分鏡表" hidden>
