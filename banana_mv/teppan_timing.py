@@ -114,9 +114,9 @@ def native_h3_clips(menu, dish_seconds, cap=DEFAULT_CAP):
                 return None
             clips.append((float(marker[2]), body))
         for i, (seconds, _) in enumerate(clips, 1):
-            if not MIN_CLIP - 1e-6 <= seconds <= cap + 1e-6:
+            if not MIN_CLIP - 1e-6 <= seconds <= limit + 1e-6:
                 raise ValueError(f'H3 全咒第 {i} 段標了 {seconds:g} 秒；每段需介於 '
-                                 f'{MIN_CLIP:.2f}–{cap:g} 秒。')
+                                 f'{MIN_CLIP:.2f}–{limit:g} 秒。')
         return clips
     if source.startswith('subject_definitions:'):
         seconds = dish_seconds if isinstance(dish_seconds, (int, float)) else cap
@@ -135,21 +135,24 @@ def estimate_menu(menu, cap=DEFAULT_CAP):
         windows = [s for s, _ in native]
         source = 'native_h3'
     else:
-        from banana_mv.film_act import numbered_kitchen_sections
+        from banana_mv.film_act import kitchen_clock_sections, kitchen_delivery, numbered_kitchen_sections
 
-        numbered = numbered_kitchen_sections(menu)
-        if numbered is not None:
-            _, sections = numbered
+        authored = kitchen_clock_sections(menu)
+        parsed = authored or numbered_kitchen_sections(menu)
+        if parsed is not None:
+            _, sections = parsed
+            limit = 15 if authored else cap
             windows = [seconds for seconds, _ in sections]
             for index, seconds in enumerate(windows, 1):
-                if not MIN_CLIP - 1e-6 <= seconds <= cap + 1e-6:
+                if not MIN_CLIP - 1e-6 <= seconds <= limit + 1e-6:
                     raise ValueError(f'第 {index:02d} 段標了 {seconds:g} 秒；每段需介於 '
-                                     f'{MIN_CLIP:.2f}–{cap:g} 秒。')
+                                     f'{MIN_CLIP:.2f}–{limit:g} 秒。')
             if len(windows) > 34 or not 6 <= sum(windows) <= 300:
                 raise ValueError('菜單需有 1–34 段，總長 6–300 秒。')
             return {'seconds': round(sum(windows), 3), 'windows': windows, 'clips': len(windows),
                     'render_seconds': len(windows) * SECONDS_PER_CLIP_RENDER,
-                    'source': 'timecode', 'native_h3': False}
+                    'source': 'authored' if authored else 'timecode', 'native_h3': False,
+                    **({'delivery': kitchen_delivery(menu)} if authored else {})}
         declared = _DECLARED.search(menu)
         if declared:
             value = float(declared[1])

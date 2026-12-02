@@ -416,8 +416,14 @@ function describeEstimate(result, chosen) {
   if (result.native_h3) {
     return `老闆，這是 H3 全咒，照你寫的 ${result.clips} 段（${result.windows.map(w => w.toFixed(1)).join('／')} 秒）直接上鐵板，不經 9B 改寫，約 ${formatWait(result.render_seconds)}出菜。`;
   }
+  if (result.source === 'authored') {
+    const spec = result.delivery ?? {};
+    const labels = [spec.aspect, spec._resolution && spec._resolution + 'P',
+      spec.sampling_steps && spec.sampling_steps + '步'].filter(Boolean);
+    return `照拍攝稿：全片 ${result.seconds} 秒，${result.clips} 段（${result.windows.join('／')} 秒）${labels.length ? ' · ' + labels.join(' · ') : ''}。`;
+  }
   if (chosen === 'auto') {
-    const lead = {declared: '照菜單寫的全片長度', timecode: '照菜單時間碼'}[result.source] || '這道我看大概';
+    const lead = {authored: '照拍攝稿', declared: '照菜單寫的全片長度', timecode: '照菜單時間碼'}[result.source] || '這道我看大概';
     return `老闆，${lead} ${result.seconds.toFixed(1)} 秒，切 ${result.clips} 段（${result.windows.map(w => w.toFixed(1)).join('／')} 秒），約 ${formatWait(result.render_seconds)}出菜。`;
   }
   const windows = clipWindows(chosen);
