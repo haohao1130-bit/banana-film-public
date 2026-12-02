@@ -1227,6 +1227,25 @@ def revise_script(job_id,draft,revision,instruction):
         app.CANCEL.discard(job_id)
         app.GPU_LOCK.release()
 
+FILM_ERROR_LOG_DIR = Path(r'F:\LOG')
+
+
+def _write_error_log(job, error):
+    if not app.backend.use_film_bonsai():
+        return
+    try:
+        FILM_ERROR_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        path = FILM_ERROR_LOG_DIR / f'film_error_{job["id"]}_{time.time_ns()}.log'
+        path.write_text(
+            f'job={job["id"]} stage={job.get("error_stage")} segment={job.get("current")}\n'
+            f'work={app.job_dir(job["id"])}\nerror={type(error).__name__}: {error}\n\n'
+            + ''.join(traceback.format_exception(error)),
+            encoding='utf-8',
+        )
+    except OSError:
+        logging.getLogger(__name__).warning('無法寫入短片錯誤日誌', exc_info=True)
+
+
 def worker(job,cfg,originals,song=None,drive=None):
     work=app.job_dir(job['id']);tail=None
     from banana_mv import face_refine
@@ -1430,5 +1449,7 @@ def worker(job,cfg,originals,song=None,drive=None):
             traceback.print_exc()
             job.update(error_stage=job.get('status'),status='error',error=f'{type(error).__name__}: {error}')
         app.write_state(job)
+        if job['status'] == 'error':
+            _write_error_log(job, error)
     finally:
         app.CANCEL.discard(job['id']);app.GPU_LOCK.release()
