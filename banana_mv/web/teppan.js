@@ -1534,7 +1534,60 @@ function applyDraftSetup(draft) {
   }
 }
 
+function commonSettingsUpdate(message) {
+  const match = message.match(/^更新共同設定[ \t：:]*\r?\n([\s\S]+)$/);
+  if (!match) return null;
+  const occupied = new Set(imageReferences().map(ref => ref.slot));
+  const changes = [];
+  for (const row of match[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+    const binding = row.match(/^@圖片\s*([1-8])\s*[=＝]\s*([^=＝]+?)\s*[=＝]\s*(S[1-8])(?:\s*聲線)?$/i);
+    const voice = row.match(/^(S[1-8])(?:\s*聲線)?\s*[=＝:：]\s*(.+)$/i);
+    const scene = row.match(/^(?:共同|固定)?場景\s*[:：=＝]\s*(.+)$/);
+    if (binding) {
+      const [, slot, name, role] = binding;
+      if (!occupied.has(Number(slot))) throw new Error('請先放入 @圖片' + slot + '。');
+      changes.push([new RegExp('^@圖片\\s*' + slot + '\\s*(?:是|[=＝:：])'), '@圖片' + slot + '＝' + name.trim() + '＝' + role.toUpperCase()]);
+    } else if (voice) {
+      const role = voice[1].toUpperCase();
+      changes.push([new RegExp('^' + role + '(?:\\s*聲線)?\\s*[=＝:：]', 'i'), role + '＝' + voice[2]]);
+    } else if (scene) {
+      changes.push([/^(?:共同|固定)?場景\s*[:：=＝]/, '共同場景：' + scene[1]]);
+    } else {
+      throw new Error('共同設定有一行無法辨識：' + row);
+    }
+  }
+  if (!changes.length) throw new Error('請填入要更新的共同設定。');
+  const lines = $('shared').value.trim().split(/\r?\n/).filter(Boolean);
+  for (const [key, value] of changes) {
+    const index = lines.findIndex(line => key.test(line.trim()));
+    if (index < 0) lines.push(value);
+    else lines[index] = value;
+  }
+  return lines.join('\n');
+}
+
 async function directorOrder(message) {
+  if (!job && /^更新共同設定(?:[ \t：:]|\r?\n|$)/.test(message)) {
+    try {
+      const updated = commonSettingsUpdate(message);
+      if (updated === null) return showFeedback('請在「更新共同設定」下一行填入內容。');
+      const changed = $('shared').value.trim() !== updated;
+      $('shared').value = updated;
+      directorTurns.push({role: 'user', content: message}, {
+        role: 'assistant', content: changed ? '共同設定已寫入，可以打開確認。' : '共同設定已經是這個版本。'
+      });
+      if (changed && storyboardSettingsChanged() && ['ready', 'outlined'].includes(storyboard.state)) {
+        storyboardAuto = null;
+        await storyboardAction('stale');
+      }
+      $('menu').value = '';
+      autoGrow();
+      saveTable();
+      renderProjectOptions();
+      render();
+    } catch (error) { showFeedback(error.message); }
+    return;
+  }
   if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
     return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
   }
