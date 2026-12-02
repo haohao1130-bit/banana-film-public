@@ -373,7 +373,7 @@ def build_request(plan):
         parts.append('\n'.join(lines))
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'])
-    request.pop('composer_seconds', None)
+    request['storyboard_estimated_seconds'] = request.pop('composer_seconds', 'auto') == 'auto'
     request['prompt'] = '\n\n'.join(filter(None, (request['kitchen_shared_setup'], menu)))
     if len(request['prompt']) > 30000:
         raise ValueError('拍攝稿與共同設定超過 30000 字。')

@@ -931,7 +931,9 @@ def start(req):
     if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not 6<=maximum<=300:
         raise ValueError('片長上限為 6–300 秒。')
     if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in (6,10,15):raise ValueError('分段上限請選 6、10 或 15 秒。')
-    exact=declaration is not None or preference in ('custom','selector')
+    estimated_storyboard = (req.get('kitchen_mode') and req.get('storyboard_version')
+                            and req.get('storyboard_estimated_seconds') is True)
+    exact = not estimated_storyboard and (declaration is not None or preference in ('custom', 'selector'))
     tolerance=1.5 if exact else 0.0
     req.update(production='film',fixed_reference_version=1,h3_validation_version=1,
                duration_contract_version=3,duration_source=duration_source,target_is_exact=exact,
