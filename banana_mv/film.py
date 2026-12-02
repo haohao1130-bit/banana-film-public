@@ -1017,6 +1017,8 @@ def start(req):
                                             req.get('project_name') or '新短片')
             if manual_plan is not None:
                 req['authored_act_commissions'] = True
+            elif req.get('teppan_h3_27b'):
+                raise ValueError('27B 已確認分鏡無法解析為 ACT，禁止轉給 9B 規劃。')
         acts = split_act_commissions(story) if manual_plan is None else None
         clips = split_clip_commissions(story, float(chunk)) if acts is None and manual_plan is None else None
         if acts is not None or clips is not None:
