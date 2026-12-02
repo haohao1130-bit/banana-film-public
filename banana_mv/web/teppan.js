@@ -251,9 +251,12 @@ function takePicked() {
   pickTarget = null;
   picker.value = '';
   showFeedback('');
-  const images = files.filter(file => /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
+  const images = files.filter(file => /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name) || !file.type);
   if (images.length < files.length) showFeedback('只支援 PNG、JPG、WebP 圖片；其他格式已略過。');
-  if (!images.length) return;
+  if (!images.length) {
+    showFeedback('未偵測到支援的圖片格式。');
+    return;
+  }
   if (job && target === 'append') return appendReferences(images);
   if (job) {
     // 開桌後：這張圖給換角指令用（取代@圖片N／新增）。
@@ -292,7 +295,6 @@ $('add-image').onclick = event => {
   pickTarget = job ? 'append' : null;
   const picker = $('image-picker');
   picker.multiple = true;
-  picker.value = '';
   picker.click();
 };
 $('add-image').addEventListener('keydown', event => {
