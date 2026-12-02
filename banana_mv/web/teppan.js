@@ -680,7 +680,7 @@ function castBubble(refs) {
     ])))
   ]);
 }
-function buildMessages(footage) {
+function buildMessages(footage, finalFilm) {
   const nodes = [];
   nodes.push(bubble('bot', [para(job
     ? '老闆歡迎回來！往上捲可以看這桌的點單紀錄。'
@@ -778,17 +778,21 @@ function buildMessages(footage) {
     }
     const dish = latestDish();
     if (job.status === 'kitchen_ready' && dish?.selected !== undefined && !job.kitchen?.serving) {
-      nodes.push(bubble('bot', [
-        para(`第 ${dishes.length} 道上桌了！直接跟我說下一道想拍什麼，或現在上菜合成` +
-          ($('upscale').checked ? '（會升頻 2K）。' : '。')),
-        el('div', {className: 'actions'}, [btn('上菜', () => perform('serve', {upscale: $('upscale').checked}), true)])
+      const preferUpscale = upscaleAvailable && $('upscale').checked;
+      const original = btn('合成成片', () => perform('serve', {upscale: false}), !preferUpscale);
+      const raised = upscaleAvailable ? btn('合成並升丹 2K', () => perform('serve', {upscale: true}), preferUpscale) : null;
+      finalFilm.push(bubble('bot', [
+        para('片段已採用，可以合成整部影片。'),
+        el('div', {className: 'actions'}, preferUpscale ? [raised, original] : [original, raised])
       ]));
     }
     if (job.kitchen?.serving && !job.video) {
-      if (working) nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
-        para(job.status === 'upscaling_1080p' ? '蕉彌正在大火收汁，升頻 2K 中…' : '蕉彌正在上菜，合成整部片中…')]));
-      else if (paused.has(job.status)) nodes.push(bubble('bot', [para('上菜時出了狀況。'), job.error ? para(job.error, 'meta') : null,
-        el('div', {className: 'actions'}, [btn('繼續上菜', () => perform('resume'), true)])], 'error'));
+      if (working) finalFilm.push(bubble('bot', [
+        para(job.status === 'upscaling_1080p' ? '升丹 2K 中…' : '正在合成整部影片…')
+      ]));
+      else if (paused.has(job.status)) finalFilm.push(bubble('bot', [para('合成成片時出了狀況。'),
+        job.error ? para(job.error, 'meta') : null,
+        el('div', {className: 'actions'}, [btn('繼續合成', () => perform('resume'), true)])], 'error'));
     }
     if (job.video) {
       // 只認目前這部的 2K；用新版重新上菜後，舊 2K 不算數。
@@ -806,11 +810,11 @@ function buildMessages(footage) {
         serve.disabled = !idleNow;
         redo.push(para(`換了 ${swapped} 段新版，按「用新版重新上菜」合成新的整部片。`, 'meta'), el('div', {className: 'actions'}, [serve]));
       } else if (!upscale && upscaleAvailable && job.status === 'done') {
-        const whole = btn('整部升級 2K', () => act('mv/upscale', {}));
+        const whole = btn('整部升丹 2K', () => act('mv/upscale', {}));
         whole.disabled = !idleNow;
         redo.push(el('div', {className: 'actions'}, [whole]));
       }
-      footage.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
+      finalFilm.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
         para('哪段不滿意？點那段的「✏️ 補拍這段」重炒，選好版本再重新上菜；也可以單段下載或升 2K 拿去剪。', 'meta'),
         ...redo], 'wide final'));
@@ -882,7 +886,7 @@ function renderChat() {
   const dishes = job?.kitchen?.dishes ?? [];
   const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.length, job?.kitchen,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => [job.segments[i]?.preview, job.segments[i]?.status, Boolean(job.segments[i]?.prompt)]))),
-    storyboard, storyboardSettingsChanged(), directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
+    job?.upscale_error, job?.final_stale, upscaleAvailable, storyboard, storyboardSettingsChanged(), directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
     job?.pending_takes, job?.retake, job?.kitchen?.cast_log?.length, (job?.segments ?? []).map(seg => seg.draft?.length ?? 0),
     job?.clip_upscale, job?.current_master, job?.selection_revision,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => (job.segments[i]?.takes ?? []).map(t => [t.id, t.status, Boolean(t.download_2k)]))))]);
@@ -898,8 +902,13 @@ function renderChat() {
   const newStoryboardAction = Boolean(nextActionable && nextActionable !== lastActionableStoryboard);
   lastActionableStoryboard = nextActionable;
   const previews = [];
-  $('messages').replaceChildren(...buildMessages(previews));
-  $('footage-content').replaceChildren(...(previews.length ? previews : [para('這桌還沒有毛片。')]));
+  const finalFilm = [];
+  $('messages').replaceChildren(...buildMessages(previews, finalFilm));
+  $('final-film').replaceChildren(...finalFilm);
+  $('final-film').hidden = finalFilm.length === 0;
+  $('open-final-film').hidden = finalFilm.length === 0;
+  $('open-final-film').textContent = job?.video ? '最終影片' : job?.kitchen?.serving ? '成片進度' : '上菜合成';
+  $('footage-clips').replaceChildren(...(previews.length ? previews : [para('這桌還沒有毛片。')]));
   $('open-footage').textContent = previews.length ? '毛片 ' + previews.length : '毛片';
   if (nearBottom || newStoryboardAction) chat.scrollTop = chat.scrollHeight;
 }
@@ -1517,6 +1526,10 @@ function showFootage(open) {
   if (!open) $('footage-content').querySelectorAll('video').forEach(video => video.pause());
 }
 $('open-footage').onclick = () => showFootage($('footage').hidden);
+$('open-final-film').onclick = () => {
+  showFootage(true);
+  $('final-film').scrollIntoView({block: 'start'});
+};
 $('close-footage').onclick = () => showFootage(false);
 $('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
 $('close-storyboard').onclick = () => showStoryboard(false);
