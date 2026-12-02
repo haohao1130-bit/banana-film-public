@@ -293,3 +293,18 @@ a.btn.primary { color: var(--ink); }
 .director-meter[data-tone="active"] { color: var(--gold); }
 .director-meter[data-tone="ready"] { color: #a5d8a9; }
 .director-meter[data-tone="error"] { color: #ffb4a6; }
+
+.hardware-meter { position: relative; justify-self: end; min-width: 0; }
+.hardware-meter summary {
+  list-style: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; cursor: pointer;
+}
+.hardware-meter summary::-webkit-details-marker { display: none; }
+.hardware-meter summary span { white-space: nowrap; padding: 3px 6px; border-radius: 10px;
+  background: var(--panel); color: var(--muted); font-size: .69rem; font-variant-numeric: tabular-nums; }
+.hardware-detail { position: absolute; top: 100%; right: 0; z-index: 8; display: grid; gap: 4px;
+  width: min(76vw, 290px); padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 10px; color: var(--text); font-size: .76rem; }
+.hardware-detail .build-info { max-width: none; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .hardware-meter { margin-left: auto; }
+}

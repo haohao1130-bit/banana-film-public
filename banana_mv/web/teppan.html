@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=settings-row-1">
-  <script defer src="teppan.js?v=authored-preview-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=hardware-1">
+  <script defer src="teppan.js?v=hardware-1"></script>
 </head>
 <body>
   <div class="app">
@@ -103,6 +103,15 @@
       </div>
       <div class="head-actions">
         <span id="build-info" class="build-info" title="版本未知" aria-label="目前程式版本">版本 unknown</span>
+        <details id="hardware-meter" class="hardware-meter" hidden>
+          <summary aria-label="硬體狀態與版本">
+            <span id="hardware-vram">VRAM —</span><span id="hardware-heat">鐵板 —</span><span id="hardware-queue">佇列 —</span>
+          </summary>
+          <div class="hardware-detail">
+            <span id="hardware-gpu"></span>
+            <span id="hardware-activity"></span>
+          </div>
+        </details>
         <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
         <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
         <button id="restart-kitchen" type="button" class="chip" hidden title="重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌">↻ 重啟丹爐</button>

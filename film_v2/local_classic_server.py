@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from http.server import ThreadingHTTPServer
 
@@ -71,6 +72,28 @@ def set_teppan_status(phase):
 def teppan_status():
     phase, since = TEPPAN_STATUS
     return {'phase': phase, 'seconds': int(time.monotonic() - since)}
+
+
+def hardware_status():
+    result = {'gpu': None, 'queue': None}
+    try:
+        query = subprocess.run(
+            ['nvidia-smi', '--query-gpu=name,memory.used,memory.total,temperature.gpu',
+             '--format=csv,noheader,nounits'], capture_output=True, text=True,
+            check=True, timeout=2, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        name, used, total, temperature = [item.strip() for item in query.stdout.splitlines()[0].split(',')]
+        result['gpu'] = {'name': name, 'used_mib': int(used), 'total_mib': int(total),
+                         'temperature_c': int(temperature) if temperature.isdecimal() else None}
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        pass
+    try:
+        url = app.backend.load_config()['comfy_url'].rstrip('/') + '/queue'
+        with urllib.request.urlopen(url, timeout=2) as response:
+            queue = json.load(response)
+        result['queue'] = {'running': len(queue['queue_running']), 'pending': len(queue['queue_pending'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return result
 
 
 class Handler(colab.Handler):
@@ -161,6 +184,8 @@ class Handler(colab.Handler):
             snapshot["busy"] = app.GPU_LOCK.locked()
             snapshot.pop("prompt_id", None)
             return self.send_json(snapshot)
+        if path == "/api/film/hardware":
+            return self.send_json(hardware_status())
         if path == "/api/health":
             return self.send_json({
                 "service": "banana-film",

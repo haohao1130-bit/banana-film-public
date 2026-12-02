@@ -1457,11 +1457,42 @@ function renderDirectorMeter() {
     ? directorStatus.seconds + 's' : '';
 }
 
+let hardwareLoading = false;
+async function refreshHardware() {
+  if (!directorEnabled || hardwareLoading || document.hidden) return;
+  const meter = $('hardware-meter');
+  const detail = meter.querySelector('.hardware-detail');
+  const version = $('build-info');
+  if (version.parentNode !== detail) detail.append(version);
+  meter.hidden = false;
+  hardwareLoading = true;
+  let reading;
+  try {
+    const response = await fetch('api/film/hardware', {cache: 'no-store'});
+    if (response.ok) reading = await response.json();
+  } catch { /* Show unavailable values below. */ }
+  finally { hardwareLoading = false; }
+  const gpu = reading?.gpu, queue = reading?.queue;
+  $('hardware-vram').textContent = gpu
+    ? `VRAM ${(gpu.used_mib / 1024).toFixed(1)}/${(gpu.total_mib / 1024).toFixed(1)} GiB` : 'VRAM —';
+  $('hardware-heat').textContent = gpu?.temperature_c == null ? '鐵板 —' : `鐵板 ${gpu.temperature_c}°C`;
+  $('hardware-queue').textContent = queue ? `佇列 ${queue.running}/${queue.pending}` : '佇列 —';
+  $('hardware-gpu').textContent = gpu?.name ?? 'GPU 資料未取得';
+  const isDirector = ['loading', 'context', 'thinking', 'tools', 'releasing'].includes(directorStatus.phase);
+  const segment = job?.segments?.[job.current - 1];
+  const activity = isDirector ? '27B 導演' : job?.status === 'running'
+    ? (segment?.status === 'rewriting' ? '9B 改寫' : 'H3 生成') : '';
+  $('hardware-activity').textContent = [
+    activity, queue && `ComfyUI 進行 ${queue.running} · 等待 ${queue.pending}`
+  ].filter(Boolean).join(' · ');
+}
+
 async function checkRestart() {
   if (restarting) return;
   try {
     const health = await readHealth();
     directorEnabled = health.teppan_chat === true;
+    void refreshHardware();
     const status = health.teppan_status;
     if (status && (!directorThinking || !['idle', 'ready', 'error'].includes(status.phase))) {
       directorStatus = status;
