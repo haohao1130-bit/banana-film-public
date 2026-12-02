@@ -326,7 +326,7 @@ function profileText() {
   const resolution = request ? (request.width > 854 || (request.aspect !== '16:9' && request.width > 480) ? '720' : '480')
     : $('resolution').value;
   const steps = request?.sampling_steps ?? $('steps').value;
-  const seconds = $('seconds').value === 'auto' ? '蕉彌估' : $('seconds').value + '秒';
+  const seconds = $('seconds').value === 'auto' ? '自動估片長' : $('seconds').value + '秒';
   const link = (request?.mode ?? $('mode').value) === 'chain5' ? '末五幀' : '首尾幀';
   return `${aspect} · ${link} · ${resolution}P · ${steps}步 · ${seconds}`;
 }
@@ -359,6 +359,12 @@ function describeEstimate(result, chosen) {
 }
 let estimateTimer, estimateSerial = 0;
 function scheduleEstimate() {
+  if (directorEnabled) {
+    clearTimeout(estimateTimer);
+    estimateSerial++;
+    $('estimate').hidden = true;
+    return;
+  }
   clearTimeout(estimateTimer);
   const menu = $('menu').value.trim();
   if (!menu || $('menu').disabled) {

@@ -248,3 +248,32 @@ a.btn.primary { color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .raw-dish { animation: none; } }
 
 .build-info{font-size:11px;color:#a6afb4;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;align-self:center}
+
+.mobile-settings { display: none; }
+
+@media (max-width: 540px) {
+  .counter {
+    grid-template-columns: 44px 48px minmax(0, 1fr);
+    gap: 4px 8px;
+    padding-inline: 10px;
+  }
+  .stage svg { width: 48px; }
+  .counter h1 { font-size: 1rem; }
+  .counter .head-actions {
+    grid-column: 1 / -1;
+    display: flex; flex-flow: row wrap; align-items: center; gap: 4px;
+  }
+  .head-actions .chip { min-height: 40px; padding-inline: 8px; }
+  .build-info { order: 1; flex: 1 1 96px; max-width: none; text-align: right; }
+  #chat { padding: 8px; }
+  .msg { max-width: 95%; padding: 8px 10px; line-height: 1.5; }
+  .msg.wide { width: 95%; }
+  .tray:has(.tray-empty:not([hidden])) { display: none; }
+  .composer { margin-inline: 6px; padding: 6px; }
+  .composer textarea { display: block; min-height: 42px; max-height: 24dvh; }
+  .attachment img { width: 38px; height: 38px; }
+  .composer-row { overflow-x: visible; gap: 4px; }
+  .composer-row .chip { padding-inline: 8px; }
+  .mobile-settings { display: inline; }
+  #profile { display: none; }
+}
