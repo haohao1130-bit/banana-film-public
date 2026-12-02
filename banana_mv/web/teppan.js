@@ -2,6 +2,70 @@
 const $ = id => document.getElementById(id);
 let directorEnabled = false;
 let directorTurns = [];
+const tablesKey = 'banana_teppan_tables_v1';
+const activeTableKey = 'banana_teppan_active_table_v1';
+const tableFields = ['name', 'shared', 'aspect', 'resolution', 'seconds', 'mode', 'steps', 'sound'];
+let tableId = null;
+let storedTables = {};
+let projectRows = [];
+try { storedTables = JSON.parse(localStorage.getItem(tablesKey) || '{}'); } catch { /* Empty history */ }
+
+function renderProjectOptions() {
+  const select = $('restore-project');
+  const linked = new Set(Object.values(storedTables).map(table => table.jobId).filter(Boolean));
+  select.replaceChildren(new Option('選擇專案或對話', ''));
+  for (const table of Object.values(storedTables).sort((a, b) => b.updated - a.updated)) {
+    select.add(new Option(table.title + (table.jobId ? '' : ' · 草稿'), 'table:' + table.id));
+  }
+  for (const row of projectRows) {
+    if (!linked.has(row.id)) select.add(new Option(row.title, row.id));
+  }
+  if (tableId) select.value = 'table:' + tableId;
+}
+
+function saveTable() {
+  if (!tableId && !directorTurns.length) return;
+  tableId ||= Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+  const fields = Object.fromEntries(tableFields.map(id => [id, $(id).value]));
+  storedTables[tableId] = {
+    id: tableId, updated: Date.now(), jobId: job?.id ?? null,
+    title: fields.name.trim() || directorTurns.find(t => t.role === 'user')?.content.slice(0, 32) || '新桌',
+    turns: directorTurns, summary: directorSummary, compactedTurns, pendingOrder, fields, activePreset,
+    slots: localSlots.map(item => item?.id ? {id: item.id, name: item.name} : null)
+  };
+  try {
+    localStorage.setItem(tablesKey, JSON.stringify(storedTables));
+    localStorage.setItem(activeTableKey, tableId);
+  } catch {
+    showFeedback('瀏覽器儲存空間不足，這次對話可能無法在重開後恢復。');
+  }
+}
+
+async function openTable(id) {
+  const table = storedTables[id];
+  if (!table) return;
+  tableId = id;
+  localStorage.setItem(activeTableKey, id);
+  directorTurns = table.turns;
+  directorSummary = table.summary;
+  compactedTurns = table.compactedTurns;
+  pendingOrder = table.pendingOrder;
+  activePreset = table.activePreset;
+  for (const [key, value] of Object.entries(table.fields)) $(key).value = value;
+  clearSlots();
+  localSlots = table.slots.map(item => item ? {...item, src: 'api/film/kitchen/asset?id=' + encodeURIComponent(item.id)} : null);
+  syncPills();
+  renderProjectOptions();
+  if (table.jobId) {
+    restoring = true;
+    render();
+    await sync(table.jobId);
+  } else {
+    localStorage.removeItem(storageKey);
+    render();
+  }
+  $('chat').scrollTop = $('chat').scrollHeight;
+}
 let directorSummary = '';
 let compactedTurns = 0;
 let directorThinking = false;
@@ -820,7 +884,7 @@ function render() {
   $('add-image').setAttribute('aria-label', job ? '放一張換角用的新圖' : '加入參考圖');
   $('stop').hidden = !job || idle.has(status);
   $('stop').disabled = pending;
-  $('new-project').hidden = !job || working;
+  $('new-project').hidden = (!job && !tableId) || working;
   renderRestart();
   $('restore-wrap').hidden = Boolean(job) || $('restore-project').options.length <= 1;
   $('profile').textContent = profileText();
@@ -875,11 +939,9 @@ async function cookPending() {
   const action = !job ? 'start' : nextAction();
   const ok = await perform(action, {menu: order.menu, seconds: order.seconds});
   if (ok) {
-    directorTurns = [];
-    directorSummary = '';
-    compactedTurns = 0;
     pendingOrder = null;
     savePending();
+    saveTable();
     render();
   }
 }
@@ -1079,13 +1141,11 @@ async function sync(id) {
 }
 async function projects() {
   try {
-    const rows = await api('api/film/kitchen/projects');
-    const select = $('restore-project');
-    select.replaceChildren(new Option('選擇專案', ''));
-    for (const row of rows) select.add(new Option(row.title, row.id));
+    projectRows = await api('api/film/kitchen/projects');
   } catch (error) {
     if (!job) showFeedback(error.message);
   }
+  renderProjectOptions();
   render();
 }
 
@@ -1122,6 +1182,9 @@ async function directorOrder(message) {
   render();
   let draft;
   try {
+    if (!job) await uploadSlots(showFeedback);
+    saveTable();
+    showFeedback('');
     const result = await api('api/film/kitchen/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-Banana-Control': 'teppan-chat'},
@@ -1164,6 +1227,9 @@ async function directorOrder(message) {
     render();
   }
   if (draft) await placeOrder(draft, seconds ?? dishSeconds());
+  saveTable();
+  renderProjectOptions();
+  render();
 }
 
 $('menu-form').onsubmit = event => {
@@ -1238,10 +1304,18 @@ $('restore-project').onchange = () => {
   if (id && !pending && !restoring && !job) {
     restoring = true;
     render();
-    sync(id);
+    if (id.startsWith('table:')) openTable(id.slice(6)).finally(() => { restoring = false; render(); });
+    else {
+      tableId = null;
+      localStorage.removeItem(activeTableKey);
+      sync(id);
+    }
   }
 };
 $('new-project').onclick = () => {
+  saveTable();
+  tableId = null;
+  localStorage.removeItem(activeTableKey);
   directorTurns = [];
   directorSummary = '';
   compactedTurns = 0;
@@ -1360,7 +1434,7 @@ function renderRestart() {
   button.disabled = restarting || restartState.busy || working || pending;
   button.textContent = restarting ? '重啟中…' : '↻ 重啟丹爐';
   button.title = working || restartState.busy ? '蕉彌還在忙，請先停爐或等這道炒完。'
-    : '重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌，舊的桌可從「繼續之前的桌」打開。';
+    : '重啟本機丹爐（ComfyUI 與短片服務）；重啟後會恢復已儲存的對話。';
 }
 function renderDirectorMeter() {
   const meter = $('director-meter');
@@ -1411,7 +1485,7 @@ $('restart-kitchen').onclick = async () => {
     before = (await readHealth()).instance;
     const response = await fetch('api/film/restart', {method: 'POST', headers: {'X-Banana-Control': 'film-restart'}});
     if (!response.ok) throw Error(response.status === 409 ? '蕉彌還在忙，請先停爐。' : 'HTTP ' + response.status);
-    showFeedback('丹爐重啟中，好了會自動新開一桌…');
+    showFeedback('丹爐重啟中，好了會恢復已儲存的對話…');
     clearTimeout(timer);
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
@@ -1439,7 +1513,7 @@ $('restart-kitchen').onclick = async () => {
 async function applyProfileDefaults() {
   let defaults;
   try { defaults = await (await fetch('api/film/defaults', {cache: 'no-store'})).json(); } catch { return; }
-  if (!defaults || typeof defaults !== 'object') return;
+  if (tableId || !defaults || typeof defaults !== 'object') return;
   if (defaults.resolution) $('resolution').value = String(defaults.resolution);
   if (defaults.sampling_steps) $('steps').value = String(defaults.sampling_steps);
   if (typeof defaults.rewriter_thinking === 'boolean') $('thinking').checked = defaults.rewriter_thinking;
@@ -1456,6 +1530,11 @@ syncPills();
 fetchPresets();
 applyProfileDefaults();
 checkRestart().finally(() => {
+  const active = localStorage.getItem(activeTableKey);
+  if (active && storedTables[active]) {
+    openTable(active).finally(projects);
+    return;
+  }
   const saved = localStorage.getItem(storageKey);
   if (saved) {
     restoring = true;
@@ -1463,5 +1542,6 @@ checkRestart().finally(() => {
   } else projects();
   render();
 });
+window.addEventListener('pagehide', saveTable);
 setInterval(checkRestart, 5000);
 render();
