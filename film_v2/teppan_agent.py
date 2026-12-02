@@ -1,5 +1,6 @@
 """Conversational, opinionated Bonsai 2.5 27B Director Agent for BANANAFILM (蕉彌鐵板燒)."""
 import json
+import re
 import subprocess
 import time
 import urllib.request
@@ -183,6 +184,17 @@ def run_tool(name, args):
     return {'error': f'未知工具 {name}'}
 
 
+def _usable_kitchen_reply(choice):
+    reply = (choice['message'].get('content') or '').strip()
+    if choice.get('finish_reason') == 'length' or not reply:
+        return False
+    if len(re.findall(r'^\s*```', reply, re.M)) % 2:
+        return False
+    lines = [re.sub(r'^[-*\s]+', '', line).strip() for line in reply.splitlines()]
+    lines = [line for line in lines if len(line) >= 8]
+    return len(lines) - len(set(lines)) < 3
+
+
 CONTEXT_SOFT_LIMIT = 24000
 REPLY_TOKENS = 1536
 
@@ -235,6 +247,8 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
         system += (
             '\n你在原本的點單對話內工作。以下資料是使用者目前選的設定，依其內容規劃。'
             '\n' + kitchen_setup +
+            '\n已確認的設定直接用在分鏡。固定道具維持原位，描寫角色如何繞行、借力或卡拍。'
+            '不要反覆解釋設定、列同義版本或輸出自問自答。'
             '\n粗點子先回一份可拍的分鏡，後續要求則更新當前版本。'
             '\n每次交付或更新拍攝稿時，先簡短回覆，再用獨立行 ```draft 和 ``` 包住完整稿。'
             '\n拍攝稿第一行固定寫「【規格】：480p, 9:16, 30s (15s/段), 8 步」這種格式；'
@@ -282,13 +296,14 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             messages = base_messages()
     trace = []
     reply = ''
-    for step in range(5):
+    retried = False
+    for step in range(6 if kitchen_setup is not None else 5):
         payload = {
             'model': 'bonsai27b',
             'messages': messages,
             'stream': False,
             'max_tokens': REPLY_TOKENS,
-            'temperature': 0.85,
+            'temperature': 0.55 if kitchen_setup is not None else 0.85,
             'top_p': 0.95,
             'seed': seed + step,
             'cache_prompt': True,
@@ -300,9 +315,17 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             raise ValueError('27B 的工具回覆超過本輪工作預算。')
         progress('thinking')
         data = _json_request('/v1/chat/completions', payload)
-        msg = data['choices'][0]['message']
+        choice = data['choices'][0]
+        msg = choice['message']
         tcs = msg.get('tool_calls') or []
         if not tcs:
+            if kitchen_setup is not None and not _usable_kitchen_reply(choice):
+                if retried:
+                    raise RuntimeError('蕉彌兩次都沒有交出完整回覆，請重試。')
+                retried = True
+                messages = [{'role': 'system', 'content': messages[0]['content'] +
+                             '\n請直接交付一份精簡成稿。把已確認的條件當作既定事實，不重述、不自問自答。'}] + messages[1:]
+                continue
             reply = (msg.get('content') or '').strip()
             break
         progress('tools')
