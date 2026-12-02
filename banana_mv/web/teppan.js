@@ -1024,6 +1024,11 @@ async function placeOrder(menu, seconds = dishSeconds()) {
 async function cookPending() {
   if (!pendingOrder || !canOrder()) return;
   const order = pendingOrder;
+  if (!job && !$('shared').value.trim()) {
+    for (const turn of directorTurns) if (turn.role === 'user') applyChatBindings(turn.content);
+    applyDraftSetup(order.menu);
+    saveTable();
+  }
   const action = !job ? 'start' : nextAction();
   const ok = await perform(action, {menu: order.menu, seconds: order.seconds});
   if (ok) {
@@ -1421,6 +1426,34 @@ async function cookStoryboard() {
 $('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
 $('close-storyboard').onclick = () => showStoryboard(false);
 
+function applyChatBindings(message) {
+  const occupied = new Set(imageReferences().map(ref => ref.slot));
+  const lines = $('shared').value.split(/\r?\n/).filter(line => line.trim());
+  for (const row of message.matchAll(/^[ \t]*@圖片([1-8])[ \t]*(?:是|=|＝|:|：)[ \t]*([^\r\n，,。；;=＝]{1,32})(?:[ \t]*[=＝][ \t]*(S[1-8]))?[ \t]*$/gim)) {
+    const slot = Number(row[1]);
+    if (!occupied.has(slot)) continue;
+    const prefix = new RegExp('^\\s*@圖片' + slot + '\\s*(?:是|[=＝:：])');
+    const old = lines.findIndex(line => prefix.test(line));
+    const binding = '@圖片' + slot + '＝' + row[2].trim() + '＝' + (row[3]?.toUpperCase() || 'S' + slot);
+    if (old < 0) lines.push(binding);
+    else lines[old] = binding;
+  }
+  if (lines.length) $('shared').value = lines.join('\n');
+}
+
+function applyDraftSetup(draft) {
+  const intro = draft.split(/^[ \t]*【\d{1,2}:\d{2}/m)[0];
+  const section = intro.match(/^[ \t]*【(?:共同設定|共用設定)】[ \t]*[：:]?[ \t]*\n([\s\S]*)/m);
+  const scene = intro.match(/^[ \t]*【場景】[ \t]*[：:][ \t]*(.+)$/m);
+  const current = $('shared').value.trim();
+  const fromDraft = section?.[1].trim() || (scene ? '場景：' + scene[1].trim() : '');
+  if (!current && fromDraft) $('shared').value = fromDraft;
+  else if (fromDraft && current.split('\n').every(line => /^@圖片\d+\s*[=＝]/.test(line))) {
+    const other = fromDraft.split('\n').filter(line => !/^\s*@圖片\d+\s*(?:是|[=＝:：])/.test(line)).join('\n').trim();
+    if (other) $('shared').value = current + '\n' + other;
+  }
+}
+
 async function directorOrder(message) {
   if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
     return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
@@ -1459,6 +1492,7 @@ async function directorOrder(message) {
     if (!await storyboardAction('stale')) return;
     storyboardAuto = null;
   }
+  if (!job) applyChatBindings(message);
   const oldDraft = pendingOrder?.menu ?? '';
   const seconds = directorOrderSeconds(message);
   const userTurn = {role: 'user', content: message};
@@ -1518,7 +1552,10 @@ async function directorOrder(message) {
     renderDirectorMeter();
     render();
   }
-  if (draft && !storyboard) await placeOrder(draft, seconds ?? dishSeconds());
+  if (draft && !storyboard) {
+    if (!job) applyDraftSetup(draft);
+    await placeOrder(draft, seconds ?? dishSeconds());
+  }
   saveTable();
   renderProjectOptions();
   render();
