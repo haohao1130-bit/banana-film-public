@@ -79,9 +79,13 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
 
 def _known_names(job, seg):
     fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
-    return {m.group(1) for m in re.finditer(
+    names = {m.group(1) for m in re.finditer(
         r'(?m)^\s*<Picture\s+\d+>\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
     )}
+    names.update(m.group(1) for m in re.finditer(
+        r'(?m)^\s*S[1-8]\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
+    ))
+    return names
 
 
 def _locked_lines(job, seg):
@@ -169,6 +173,15 @@ def prepare_all(job, cfg, originals, write_prompt):
     segments = [job['segments'][i] for i in indices]
     if len(segments) != len(job['segments']):
         raise ValueError('確認分鏡應一次完整備稿，禁止只交付部分 ACT。')
+    if job['request'].get('cast_fitting') or job['request'].get('auto_cast_frames'):
+        from banana_mv import cast_refs
+        unbound = [actor for actor in cast_refs.unbound_cast(job.get('shared_setup'))
+                   if any(cast_refs.mentioned(actor['role'], seg['director_plan']['event'])
+                          for seg in segments)]
+        if unbound:
+            roles = ', '.join(actor['role'] for actor in unbound)
+            raise ValueError('27B 整批先備稿暫不支援拍攝中新增角色圖（' + roles +
+                             '）。請先替角色綁定圖片，或關閉「定裝補圖／毛片抽圖」後重試。')
     for seg in segments:
         if seg.get('manual_h3_prompt'):
             raise ValueError('27B 開炒不接受混用手動原生 H3 提示詞。')
