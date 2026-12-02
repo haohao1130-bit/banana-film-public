@@ -1584,6 +1584,7 @@ async function directorOrder(message) {
         draft: oldDraft, shared: $('shared').value, preset: activePreset,
         aspect: job?.request?.aspect ?? $('aspect').value,
         seconds: seconds ?? dishSeconds(),
+        image_slots: job ? (job.request?.image_slots ?? []) : localSlots.map(item => item?.id || null),
         slots_summary: imageReferences().map(ref => {
           const item = !job ? localSlots[ref.slot - 1] : null;
           return '@圖片' + ref.slot + (item?.name ? '＝' + item.name : '');
@@ -1626,12 +1627,15 @@ async function directorOrder(message) {
     renderDirectorMeter();
     render();
   }
-  if (draft && !storyboard) {
-    if (!job) applyDraftSetup(draft);
-    if (!job) await handoffDraft(draft, seconds ?? dishSeconds());
-    else await placeOrder(draft, seconds ?? dishSeconds());
-  } else if (draft && storyboard) {
-    showFeedback('新稿已收到。請用上方「已產生的稿」建立新版本後再開炒。');
+  if (draft) {
+    if (!job) {
+      applyDraftSetup(draft);
+      await handoffDraft(draft, seconds ?? dishSeconds());
+    } else if (!storyboard) {
+      await placeOrder(draft, seconds ?? dishSeconds());
+    } else {
+      showFeedback('此桌已有執行中專案，如需換新版本請開新桌或使用重拍。');
+    }
   }
   saveTable();
   renderProjectOptions();

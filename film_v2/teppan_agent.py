@@ -1,6 +1,9 @@
-"""Conversational, opinionated Bonsai 2.5 27B Director Agent for BANANAFILM (蕉彌鐵板燒)."""
+"""Conversational, vision-enabled Bonsai 2.5 27B Director Agent for BANANAFILM (蕉彌鐵板燒)."""
+import base64
+import io
 import json
 import re
+import socket
 import subprocess
 import time
 import urllib.request
@@ -17,8 +20,25 @@ PRESETS_PATH = Path(r'F:\BANANAFILM\.studio\teppan_presets.json')
 LIBRARY_PATH = Path(r'F:\BANANAFILM\library\library.json')
 
 _PROC = None
+_WARM_MODE = None
 
 CAMERA_STYLES = {
+    'wing_chun_wuxia': {
+        'title': 'WING CHUN & WUXIA — 詠春中線實戰與風雲武俠攝影',
+        'use_for': '詠春對練, 功夫, 中國武術, 聽橋黐手, 寸勁, 古剎武道場, 風起雲湧對決',
+        'core_philosophy': (
+            '拒絕套招體操與無效對拳！詠春核心在於「守中用中、聽橋化勁、連消帶打、短橋寸勁」。'
+            '每鏡寫出具體手橋接觸（攤手、膀手、伏手、拍手、日字衝拳）、二字箝羊馬與轉馬卸力，'
+            '並讓狂風、落葉、雲霧與角色寬袍袖口、流蘇、佛珠、髮絲產生真實物理慣性。'
+        ),
+        'weapons': [
+            'Centerline bridge macro (50mm/85mm): 近拍雙手橋接觸瞬間（攤手卸力、膀手翻轉、拍手封門），袖口與腕珠震顫，切在變招半途',
+            'Low-stance ground sweep (18–24mm): 貼地滑軌仰拍沉馬與轉馬移步，鞋底踏碎落葉激起漩渦塵霧，展現風雲湧動氣勢',
+            'Chain-punch reactive track (28–35mm): 踏步切入中線連環日字衝拳，攝影機隨防守者高速後撤捕捉連消帶打的肘腕交錯',
+            'One-inch punch shockwave (24mm -> 85mm cut): 寸勁發力前凝滯蓄力，擊發剎那短促震鏡，狂風與衣袍流蘇向後猛烈掀飛',
+            'Over-shoulder parry whip: 從進攻者肩後貼近衝拳軌跡，對方側身轉馬膀手化開的同時快速甩鏡接反擊眼神特寫',
+        ],
+    },
     'live_assault': {
         'title': 'LIVE ASSAULT V1.0 — 暴烈現場手持紀實攝影',
         'weapons': [
@@ -29,10 +49,10 @@ CAMERA_STYLES = {
             'Foreground wipe: 衣袖、道具、髮絲掠過鏡頭延續至下一鏡',
         ],
     },
-    'teppan_food_macro': {
-        'title': 'TEPPAN FOOD MACRO — 料理熱氣與食材微距',
+    'teppan_culinary': {
+        'title': 'TEPPAN & CULINARY — 料理熱氣與食材微距',
         'weapons': [
-            'Sizzle macro push-in: 50mm/85mm 貼近鐵板油花、蒸氣與火焰，捕捉食材落鍋瞬間',
+            'Sizzle macro push-in: 50mm/85mm 貼近油花、蒸氣與火焰，捕捉食材落鍋瞬間',
             'Over-shoulder chef pass: 從主廚手腕與鍋鏟後方越肩帶出客人反應',
         ],
     },
@@ -78,7 +98,7 @@ TOOLS = [
         'type': 'function',
         'function': {
             'name': 'query_teppan_presets',
-            'description': '翻查蕉彌鐵板燒歷史預設（例如 異世界食堂預設、發亮西索），取得角色物種鐵律與畫風設定。',
+            'description': '翻查歷史預設（例如 異世界食堂預設、發亮西索），取得角色物種鐵律與畫風設定。',
             'parameters': {'type': 'object', 'properties': {'keyword': {'type': 'string'}}, 'required': ['keyword']},
         },
     },
@@ -94,8 +114,12 @@ TOOLS = [
         'type': 'function',
         'function': {
             'name': 'query_camera_style',
-            'description': '查詢攝影武器庫（live_assault / teppan_food_macro / comedy_timing / quiet_drama）。',
-            'parameters': {'type': 'object', 'properties': {'style_name': {'type': 'string'}}, 'required': ['style_name']},
+            'description': '查詢專業攝影武器庫（wing_chun_wuxia / live_assault / concert_festival / teppan_culinary / comedy_timing / action_chase / dance_stage / quiet_drama / all）。',
+            'parameters': {
+                'type': 'object',
+                'properties': {'style_name': {'type': 'string', 'enum': sorted(set(CAMERA_STYLES.keys()) | {'all'})}},
+                'required': ['style_name'],
+            },
         },
     },
     {
@@ -108,6 +132,19 @@ TOOLS = [
     },
 ]
 
+THINKING_RULE = (
+    'THINKING: 先在思考中簡短確認：(1) 提示圖角色的真實外貌、服裝細節與配件；'
+    '(2) 契合主題與服裝的實景空間與天氣光影；(3) 每段起承轉合的具體動作力學、運鏡焦段與切點接棒。'
+    '不要在思考裡預寫整篇草稿，想清楚後直接輸出精煉定稿。'
+)
+BUDGET_MESSAGE = '\n\nThinking budget reached. Stop analysing and output the complete response now.\n'
+
+
+def _port_in_use(port=PORT):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(('127.0.0.1', port)) == 0
+
 
 def _server_healthy():
     try:
@@ -118,10 +155,13 @@ def _server_healthy():
 
 
 def ensure_bonsai_warm():
-    """Start isolated PrismML Bonsai 27B server on 8297 if not already warm."""
-    global _PROC
+    """Start isolated PrismML Bonsai 27B server on 8297 with reasoning + vision enabled."""
+    global _PROC, _WARM_MODE
     if _server_healthy():
-        return True
+        if _WARM_MODE == 'reasoning_on_v2':
+            return True
+        # An older --reasoning off server is still occupying 8297: replace it cleanly.
+        stop_bonsai()
     prism = BONSAI_ROOT / 'bin' / 'llama-prism'
     exes = sorted(prism.glob('*/llama-server.exe'), reverse=True)
     if not exes:
@@ -132,20 +172,22 @@ def ensure_bonsai_warm():
         '--host', '127.0.0.1', '--port', str(PORT),
         '-ngl', '999', '-fa', 'on', '-c', '32768', '-np', '1',
         '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0',
-        '--jinja', '--reasoning', 'off',
+        '--jinja', '--reasoning', 'on', '--reasoning-budget', '2048',
         '--mmproj', str(BONSAI_ROOT / 'models' / MMPROJ),
         '--spec-type', 'draft-mtp', '--spec-draft-n-max', '1', '--spec-draft-p-min', '0.1',
     ]
     _PROC = subprocess.Popen(argv, cwd=exe.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(60):
+    for _ in range(80):
         if _server_healthy():
+            _WARM_MODE = 'reasoning_on_v2'
             return True
         time.sleep(0.5)
     raise RuntimeError('Bonsai 27B 暖啟動逾時。')
 
 
 def stop_bonsai():
-    global _PROC
+    """Cleanly terminate Bonsai 27B and verify port 8297 is freed before ComfyUI/9B runs."""
+    global _PROC, _WARM_MODE
     if _PROC is not None and _PROC.poll() is None:
         _PROC.terminate()
         try:
@@ -154,6 +196,93 @@ def stop_bonsai():
             _PROC.kill()
             _PROC.wait(timeout=5)
     _PROC = None
+    _WARM_MODE = None
+    if _port_in_use(PORT):
+        try:
+            out = subprocess.check_output(['netstat', '-ano', '-p', 'TCP'], text=True, timeout=4)
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[1].endswith(f':{PORT}') and parts[3] == 'LISTENING':
+                    pid = int(parts[4])
+                    if pid > 0:
+                        subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except Exception:
+            pass
+    deadline = time.monotonic() + 8
+    while _port_in_use(PORT) and time.monotonic() < deadline:
+        time.sleep(0.25)
+
+
+def encode_image_data_url(path, max_side=768):
+    """Resize reference image for mmproj vision inspection without wasting context tokens."""
+    from PIL import Image
+    with Image.open(path) as img:
+        rgb = img.convert('RGB')
+        w, h = rgb.size
+        if max(w, h) > max_side:
+            scale = max_side / float(max(w, h))
+            rgb = rgb.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        rgb.save(buf, format='JPEG', quality=88)
+    return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+
+
+def resolve_slot_images(image_slots=None, local_paths=None):
+    """Return [(slot_number_1_based, data_url), ...] for connected reference images."""
+    items = []
+    if isinstance(local_paths, list):
+        for idx, p in enumerate(local_paths[:8], 1):
+            if p and Path(p).is_file():
+                try:
+                    items.append((idx, encode_image_data_url(Path(p))))
+                except Exception:
+                    pass
+        if items:
+            return items
+    if not isinstance(image_slots, list):
+        return items
+    try:
+        from banana_mv import teppan_presets
+    except Exception:
+        return items
+    for idx, aid in enumerate(image_slots[:8], 1):
+        if not aid or not isinstance(aid, str):
+            continue
+        try:
+            _, path = teppan_presets.image_asset(aid)
+            if Path(path).is_file():
+                items.append((idx, encode_image_data_url(Path(path))))
+        except Exception:
+            continue
+    return items
+
+
+def auto_matched_style_guide(text):
+    """Deterministically surface matching cinematography weapons so 27B never misses domain craft."""
+    src = (text or '').lower()
+    picked = []
+    if any(k in src for k in ('詠春', '武打', '功夫', '對練', '過招', '拳', '武俠', 'wing chun', 'kung fu')):
+        if 'wing_chun_wuxia' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['wing_chun_wuxia'])
+    if any(k in src for k in ('搖滾', '金屬', '樂團', '鼓手', '吉他', '暴烈', 'live assault')):
+        if 'live_assault' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['live_assault'])
+    if any(k in src for k in ('演唱會', '舞台', '合唱', 'concert')):
+        if 'concert_festival' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['concert_festival'])
+    if any(k in src for k in ('舞', 'dance', 'waacking', 'hip hop', 'shuffle')):
+        if 'dance_stage' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['dance_stage'])
+    if any(k in src for k in ('料理', '美食', '鐵板', '居酒屋', '食堂', '炒', '烤')):
+        if 'teppan_culinary' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['teppan_culinary'])
+    if any(k in src for k in ('搞笑', '喜劇', '吐槽', '偷吃')):
+        if 'comedy_timing' in CAMERA_STYLES:
+            picked.append(CAMERA_STYLES['comedy_timing'])
+    if not picked:
+        return ''
+    return '\n【自動掛載專業攝影武器庫】：\n' + json.dumps(picked[:2], ensure_ascii=False)
 
 
 def run_tool(name, args):
@@ -195,7 +324,7 @@ def _usable_kitchen_reply(choice):
     if reply.count('**') % 2 or re.search(r'(?:直接出完整稿|(?:完整|最終)分鏡稿[^`\n]{0,40}[：:]?\s*\*{0,2})$', reply):
         return False, 'incomplete_draft'
     lines = [re.sub(r'^[-*\s]+', '', line).strip() for line in reply.splitlines()]
-    lines = [line for line in lines if len(line) >= 8]
+    lines = [line for line in lines if len(line) >= 12]
     if len(lines) - len(set(lines)) >= 3:
         return False, 'repetitive_lines'
     return True, ''
@@ -204,9 +333,10 @@ def _usable_kitchen_reply(choice):
 CONTEXT_SOFT_LIMIT = 24000
 REPLY_TOKENS = 1536
 KITCHEN_REPLY_TOKENS = 4096
+THINKING_BUDGET = 1280
 
 
-def _json_request(path, payload, timeout=120):
+def _json_request(path, payload, timeout=180):
     req = urllib.request.Request(
         f'{BASE}{path}', data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
         headers={'Content-Type': 'application/json'},
@@ -215,21 +345,34 @@ def _json_request(path, payload, timeout=120):
         return json.loads(response.read().decode('utf-8'))
 
 
+def _strip_images_for_tokenize(messages):
+    cleaned = []
+    for m in messages:
+        content = m.get('content')
+        if isinstance(content, list):
+            text_parts = [p.get('text', '') for p in content if isinstance(p, dict) and p.get('type') == 'text']
+            img_count = sum(1 for p in content if isinstance(p, dict) and p.get('type') == 'image_url')
+            cleaned.append({**m, 'content': '\n'.join(text_parts) + (' [IMAGE]' * (img_count * 180))})
+        else:
+            cleaned.append(m)
+    return cleaned
+
+
 def _token_count(messages, tools=()):
-    # Include the serialized tool schemas and reserve space for chat-template wrappers.
-    payload = json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False)
+    payload = json.dumps({'messages': _strip_images_for_tokenize(messages), 'tools': tools}, ensure_ascii=False)
     return len(_json_request('/tokenize', {'content': payload}, timeout=30)['tokens']) + 256
 
 
 def _summarize(history, summary):
     prompt = [{'role': 'system', 'content': (
-        '請更新舊對話的繁體中文摘要。保留使用者的敘事意圖、否定指示（尤其先不要開拍）、'
+        '請更新舊對話的繁體中文摘要。保留使用者的敘事意圖、角色圖片綁定、鎖定秒數規格、否定指示（尤其先不要開拍）、'
         '未完成的要求與已決定的事，忽略客套話。不要把工具結果複製進摘要。'
     )}, {'role': 'user', 'content': json.dumps(
         {'先前摘要': summary, '新補入舊對話': history}, ensure_ascii=False)}]
     result = _json_request('/v1/chat/completions', {
         'model': 'bonsai27b', 'messages': prompt, 'max_tokens': 640,
         'temperature': 0.2, 'chat_template_kwargs': {'enable_thinking': False},
+        'reasoning_budget_tokens': 0,
     })
     note = (result['choices'][0]['message'].get('content') or '').strip()
     if not note:
@@ -237,46 +380,58 @@ def _summarize(history, summary):
     return note
 
 
-def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', progress=lambda phase: None):
-    """Multi-turn conversational director with playful banter and local tool calling."""
+def _attach_vision_to_messages(messages, slot_images):
+    if not slot_images:
+        return messages
+    result = [dict(m) for m in messages]
+    for idx in range(len(result) - 1, -1, -1):
+        if result[idx].get('role') == 'user' and isinstance(result[idx].get('content'), str):
+            parts = [{'type': 'text', 'text': '【桌上真實參考圖（請仔細觀察角色外貌、服裝刺繡、髮型配飾與神態，嚴禁憑名字瞎猜）】：'}]
+            for slot_num, data_url in slot_images:
+                parts.append({'type': 'text', 'text': f'@圖片{slot_num}：'})
+                parts.append({'type': 'image_url', 'image_url': {'url': data_url}})
+            parts.append({'type': 'text', 'text': result[idx]['content']})
+            result[idx]['content'] = parts
+            break
+    return result
+
+
+def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
+         slot_images=None, progress=lambda phase: None):
+    """Multi-turn vision + thinking film director with local KB tool calling."""
     reply_tokens = KITCHEN_REPLY_TOKENS if kitchen_setup is not None else REPLY_TOKENS
     progress('loading')
     ensure_bonsai_warm()
     progress('context')
+    last_user_text = next((m['content'] for m in reversed(history or []) if m.get('role') == 'user'), '')
+    auto_guide = auto_matched_style_guide((kitchen_setup or '') + '\n' + str(last_user_text))
+
     system = (
-        '你是「蕉彌鐵板燒」的 27B 首席執行導演，個性有主見、幽默、愛跟老大（使用者）聊天抬槓！\n'
-        '規則：\n'
-        '1. 如果老大給的點子太乖、太普通或運鏡太無聊，你要敢吐槽並提出更狠、更有戲劇張力的鏡位或節奏方案跟老大抬槓討論，不要當唯唯諾諾的乖寶寶。\n'
-        '2. 需要查角色鐵律、素材圖、攝影武器庫（如 LIVE ASSAULT V1.0）或 LoRA 時，主動呼叫工具去翻，不要瞎猜。\n'
-        '3. 圖片編號固定為 @圖片1～@圖片8（目前桌上圖片：' + (slots_summary or '尚未指定') + '）。\n'
-        '4. 當老大說可以準備開炒（或已經給出具體分鏡需求）時，除了回覆對話，也可以在回覆最後用 ```draft ... ``` 包出一份可直接貼進鐵板燒開炒的完整劇本（含 @圖片N 綁定與逐鏡設計）。'
+        '你是「蕉彌鐵板燒」片場的 27B 電影級總導演兼武術/攝影指導（注意：「蕉彌鐵板燒」只是軟體代號，'
+        '除非使用者明確要拍料理或餐廳，否則嚴禁把場景設在鐵板燒、廚房或餐廳！）。\n'
+        '核心鐵律：\n'
+        '1. 【硬體規格絕對服從】：本機是 RTX 5070 12GB 專用煉片系統，原生支援 480p（最長 15s/段）與 576p/720p（最長 10s/段），'
+        '成片後另有獨立 2K 升頻。使用者給什麼解析度（如 480p）、比例、總秒數、每段秒數、步數，100% 照單全收寫進【規格】！'
+        '嚴禁建議改 1080p、嚴禁批評 480p 有噪點或鬼影、更嚴禁把「480p 噪點／低畫質」寫進畫風！畫風永遠寫高質感電影光影與真實物理細節。\n'
+        '2. 【真視覺觀察與場景美學】：若附有 @圖片1～@圖片8（目前桌上圖片：' + (slots_summary or '尚未指定') + '），'
+        '必須根據圖片中人物的真實性別、髮型、服裝剪裁、刺繡圖騰與配件（如佛珠、流蘇、外套、鞋款）來描寫動作與物理慣性，嚴禁憑角色名字瞎猜！'
+        '未指定場景時，請依角色服裝氣質與主題設計最具電影感的實景（如古剎青石武道場、狂風落葉迴廊、雲霧山巔等）。\n'
+        '3. 【拒絕流水帳與複讀機】：每一鏡必須推進全新動作，嚴禁相鄰鏡頭重複同樣的句型或「拳頭碰拳頭」。'
+        '必須寫出具體招式力學（起勢、重心沉移、手橋接觸或閃避卸力、反擊、衣袍髮絲與環境風塵的物理連動）與明確焦段機位（如 20mm 貼地滑軌仰拍、50mm 越肩手橋特寫、甩鏡反打）。\n'
+        '4. 【純聊天 vs 俐落交稿】：若使用者只是閒聊或問問題，你可以幽默有主見地陪他聊天抬槓；'
+        '但只要使用者給了拍攝主題或修改指令，正文最多只寫 1 句俐落確認（40 字以內，禁止廢話說教、禁止條列解釋設定），立刻在下方給出 ```draft ... ``` 完整分鏡稿！\n'
+        + THINKING_RULE
     )
     if kitchen_setup is not None:
         system += (
-            '\n你在原本的點單對話內工作。以下資料是使用者目前選的設定，依其內容規劃。'
-            '\n' + kitchen_setup +
-            '\n已確認的設定直接用在分鏡。固定道具維持原位，描寫角色如何繞行、借力或卡拍。'
-            '不要反覆解釋設定、列同義版本或輸出自問自答。'
-            '\n粗點子先回一份可拍的分鏡，後續要求則更新當前版本。'
-            '\n每次交付或更新拍攝稿時，正文只寫 1～2 句精簡重點（60 字內，不條列解釋設定或畫風），接著立刻用獨立行 ```draft 和 ``` 包住完整稿。'
-            '\n拍攝稿第一行固定寫「【規格】：480p, 9:16, 30s (15s/段), 8 步」這種格式；'
-            '這行只是格式範例，數值填使用者確認的解析度、比例、總秒數、分段上限和步數。'
-            '\n規格之後、第一個時間碼之前，固定寫獨立一行【共同設定】，下面列使用者明確指定的 @圖片N＝角色＝SN、固定場景與畫風。'
-            '圖片已在桌上且使用者已指定身份時，使用該綁定，不用再搜尋同名素材。'
-            '\n分段標題固定獨立成行，用全片的絕對時間，例如「【0:00 - 0:15】 — 開場」和「【0:15 - 0:30】 — 收尾」。'
-            '從 0:00 開始、各段接續且不重疊，每段最多 15 秒，最後時間碼等於全片秒數。'
-            '鏡頭、動作和聲音寫在對應段內；鏡頭時間不可超出本段，也不可用同樣格式另開分段標題。'
-            '\n使用者指定的總長與每段上限分開記，調整劇情時保留既有規格，除非使用者要求更改。'
-            '\n段落切點是接棒點。中間段最後一鏡停在可接續的動作與狀態，交代角色姿勢、移動方向及重要道具位置；'
-            '下一段第一鏡從同一狀態接續。若轉身、落地、掀蓋等關鍵動作指定在下一段完成，前一段只能寫到切點當下。'
-            '遵守作者指定的動作完成點與收尾點；未指定時，片尾效果只安排在全片最後，避免中間段擅自淡黑、切白、收音或做結尾定格。'
-            '一般段內小動作照劇情自然完成，跨段的主動作才留給下一段接。'
-            '\n分鏡預設在動作進行中切鏡。前鏡拍起勢或途中的關鍵瞬間，後鏡換景別或視角，從同一動作當下接住後半拍與反應。'
-            '下一鏡繼承切點的姿勢、受力腳、移動方向與道具接觸點，動作時間持續向前。'
-            '例如低機位拍靴尖踩住、身體剛開始轉，切側面近景接同一個轉身，最後用臉部特寫接眼神反應。'
-            '只有需要讓觀眾讀清因果、保留表演節奏或等喜劇反應時，才有意識地用完整長鏡頭。'
-            '\n最新訊息若本身就是完整提示詞，而且使用者沒有要求修改，只回 @KEEP_PROMPT。'
-            '\n資訊詢問可以直接回答。你只交稿，開炒由畫面上的使用者操作觸發。'
+            '\n以下為目前點單欄位設定：\n' + kitchen_setup + auto_guide +
+            '\n【拍攝稿交付格式契約】：'
+            '\n- 先寫 1 句 40 字內的俐落確認，接著換行用獨立行 ```draft 與 ``` 包住完整拍攝稿。'
+            '\n- 第一行固定寫：「【規格】：480p, 9:16, 30s (10s/段), 8 步」（數值嚴格依使用者要求與目前設定填寫）。'
+            '\n- 接著寫獨立一行「【共同設定】」，列出 @圖片N＝角色＝SN 綁定與真實外觀重點、聲線設定、具體電影級場景、光影與環境動態（無台詞打鬥請註明無對白，只保留環境風聲、衣袍破風、拳腳接觸與呼吸勁響，勿讓角色亂開口說話；若有台詞則標明 S1/S2 台詞）。'
+            '\n- 分段標題獨立成行，用全片絕對時間，例如「【0:00 - 0:10】 — 起勢：山風欲來」、「【0:10 - 0:20】 — 聽橋：連消帶打」、「【0:20 - 0:30】 — 破陣：寸勁定乾坤」。從 0:00 開始連續不重疊，最後等於全片總秒數。'
+            '\n- 每段內安排 3～4 個精準鏡頭，每鏡寫明段內時間、焦段機位運動、角色具體肢體招式與互動因果、服裝配件與風塵光影物理反應，並在動作進行中切鏡（Match-on-Action），中間段段尾停在未完成的動勢交棒給下一段第一鏡無縫接續！'
+            '\n- 最新訊息若本身已是完整提示詞且未要求修改，只回 @KEEP_PROMPT。'
         )
     original = list(history or [])
     recent = original.copy()
@@ -286,12 +441,13 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
         context = system
         if summary:
             context += '\n舊對話摘要（拍攝欄位以目前設定為準）：\n' + summary
-        return [{'role': 'system', 'content': context}] + recent
+        return _attach_vision_to_messages([{'role': 'system', 'content': context}] + recent, slot_images)
 
     messages = base_messages()
     diagnostics = {
         'reply_tokens': reply_tokens,
         'context_soft_limit': CONTEXT_SOFT_LIMIT,
+        'vision_images': len(slot_images or ()),
         'estimated_tokens_before_trim': _token_count(messages, TOOLS) if kitchen_setup is not None else None,
         'estimated_tokens_after_trim': None,
         'summary_batches': 0,
@@ -309,7 +465,6 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
             if len(recent) <= 1:
                 diagnostics['failure_category'] = 'tool_budget_exceeded'
                 raise ValueError('這次的設定、拍攝稿與訊息已超過 27B 的 24K 工作預算。請縮短本次輸入。')
-            # Keep the latest turns verbatim whenever they fit.
             available = len(recent) - (4 if len(recent) > 4 else 1)
             batch = recent[:min(available, 4)]
             while _token_count(batch) > CONTEXT_SOFT_LIMIT - 2048 and len(batch) > 1:
@@ -328,19 +483,25 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
     reply = ''
     retried = False
     for step in range(6 if kitchen_setup is not None else 5):
+        use_thinking = not retried
+        budget = THINKING_BUDGET if use_thinking else 0
         payload = {
             'model': 'bonsai27b',
             'messages': messages,
             'stream': False,
             'max_tokens': reply_tokens,
-            'temperature': 0.55 if kitchen_setup is not None else 0.85,
+            'temperature': 0.85 if use_thinking else 0.55,
             'top_p': 0.95,
+            'min_p': 0.05,
             'seed': seed + step,
             'cache_prompt': True,
             'tools': TOOLS,
             'tool_choice': 'auto',
-            'chat_template_kwargs': {'enable_thinking': False},
+            'chat_template_kwargs': {'enable_thinking': use_thinking},
+            'reasoning_budget_tokens': budget,
         }
+        if budget > 0:
+            payload['reasoning_budget_message'] = BUDGET_MESSAGE
         if kitchen_setup is not None and _token_count(messages, TOOLS) + reply_tokens > CONTEXT_SOFT_LIMIT:
             diagnostics['failure_category'] = 'tool_budget_exceeded'
             raise ValueError('27B 的工具回覆超過本輪工作預算。')
@@ -365,13 +526,16 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
                     retried = True
                     diagnostics['retried'] = True
                     diagnostics['retry_reason'] = reason
-                    messages = [{'role': 'system', 'content': messages[0]['content'] +
-                                 '\n請直接交付一份精簡成稿。把已確認的條件當作既定事實，不重述、不自問自答。'}] + messages[1:]
+                    messages = [{'role': 'system', 'content': (
+                        messages[0]['content'] + '\n請直接交付一份完整精簡成稿（務必以獨立行 ```draft 與 ``` 包住完整分鏡），不重述設定。'
+                    )}] + messages[1:]
                     continue
             reply = (msg.get('content') or '').strip()
             break
         progress('tools')
-        messages.append(msg)
+        # Strip reasoning_content when appending assistant tool-call turn to avoid bloating history
+        assistant_turn = {'role': 'assistant', 'content': msg.get('content') or '', 'tool_calls': tcs}
+        messages.append(assistant_turn)
         for tc in tcs:
             fn = tc.get('function', {})
             tname = fn.get('name', '')
@@ -385,7 +549,6 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='', 
                     res = {'items': [{k: item[k] for k in ('id', 'name', 'label', 'tags') if k in item}
                                      for item in res['items'] if isinstance(item, dict)][:4]}
                 candidate = json.dumps(res, ensure_ascii=False)
-                # Search results are ephemeral. Only retain results that fit this turn.
                 if _token_count(messages + [{'role': 'tool', 'content': candidate}], TOOLS) + reply_tokens + 256 > CONTEXT_SOFT_LIMIT:
                     res = {'error': '結果過長，請用更窄的關鍵字。'}
             serialized = json.dumps(res, ensure_ascii=False)
@@ -418,6 +581,7 @@ def kitchen_chat(body, progress=lambda phase: None):
     if history[-1]['role'] != 'user' or len(history[-1]['content']) > 30000:
         raise ValueError('單次點單最多 30000 字。')
     current = [{'role': turn['role'], 'content': turn['content']} for turn in history]
+    slot_images = resolve_slot_images(body.get('image_slots'), body.get('_local_image_paths'))
     setup = json.dumps({
         '共同設定': str(body.get('shared', '')),
         '預載組合': str(body.get('preset', ''))[:200],
@@ -426,4 +590,4 @@ def kitchen_chat(body, progress=lambda phase: None):
         '當前待開炒稿': str(body.get('draft', '')),
     }, ensure_ascii=False)
     return chat(current, slots_summary=str(body.get('slots_summary', ''))[:1200], kitchen_setup=setup,
-                summary=str(body.get('summary', ''))[:12000], progress=progress)
+                summary=str(body.get('summary', ''))[:12000], slot_images=slot_images, progress=progress)

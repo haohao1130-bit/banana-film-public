@@ -55,26 +55,122 @@ def timeline(total, cap):
     return windows
 
 
-def _ask(system, context):
-    messages = [{'role': 'system', 'content': system},
-                {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
+STORYBOARD_CRAFT_RULES = (
+    '【電影級分鏡鐵律】：\n'
+    '1. 硬體規格服從：480p/576p/720p 只是渲染解析度，嚴禁把「480p低畫質、噪點、鬼影」寫進畫風！畫風一律寫高質感電影光影與真實物理細節。\n'
+    '2. 禁止名稱幻覺：「蕉彌鐵板燒」只是軟體名，除非故事明確要求餐廳料理，否則嚴禁出現鐵板燒、廚房或食物；必須根據角色真實服裝（若附參考圖須仔細觀察髮型、刺繡長袍、佛珠、流蘇等）與主題設計契合的電影場景。\n'
+    '3. 六維動作與運鏡展開：action 寫明具體肢體力學（起勢、重心沉移、手橋接觸/卸力/閃避、反擊因果、服裝配件與環境風塵連動），camera 寫明明確焦段、機位高度與運動路徑（如 20mm 貼地滑軌仰拍、50mm 越肩特寫、甩鏡反打），cut 寫明段內時間區間與動作進行中切點（Match-on-Action）。'
+)
+
+
+def _extract_json(raw):
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', (raw or '').strip(), flags=re.I)
+    start = text.find('{')
+    end = text.rfind('}')
+    if start < 0 or end <= start:
+        raise ValueError('分鏡未回傳有效 JSON 物件。')
+    return json.loads(text[start:end + 1])
+
+
+def _parse_authored_draft(story, windows):
+    """Losslessly parse an already-authored 【MM:SS - MM:SS】 multi-shot draft when windows match."""
+    if not isinstance(story, str) or '【' not in story:
+        return None
+    header_re = re.compile(
+        r'^[ \t]*【(\d{1,2}):([0-5]\d)[ \t]*[-–—－~～至][ \t]*(\d{1,2}):([0-5]\d)】[ \t]*(?:[-—｜|：:][ \t]*)?([^\r\n]*)',
+        re.M,
+    )
+    matches = list(header_re.finditer(story))
+    if len(matches) != len(windows):
+        return None
+    parsed_acts = []
+    beats = []
+    intro = story[:matches[0].start()].strip()
+    setup_match = re.search(r'【(?:共同設定|共用設定)】[：:\s]*([\s\S]*)', intro)
+    outline_head = setup_match.group(1).strip() if setup_match else intro
+    for idx, (m, win) in enumerate(zip(matches, windows)):
+        s_sec = int(m.group(1)) * 60 + int(m.group(2))
+        e_sec = int(m.group(3)) * 60 + int(m.group(4))
+        if s_sec != win['start'] or e_sec != win['end']:
+            return None
+        title = (m.group(5) or f'第 {idx + 1} 段').strip()[:60]
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(story)
+        body = story[m.end():body_end].strip()
+        raw_lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        shots = []
+        ending_note = ''
+        for ln in raw_lines:
+            if re.match(r'^(?:段尾接續|接續|交棒)[：:]', ln):
+                ending_note = re.sub(r'^(?:段尾接續|接續|交棒)[：:]\s*', '', ln).strip()
+                continue
+            clean = re.sub(r'^[-*•]\s*|^鏡頭\s*\d+\s*', '', ln).strip()
+            parts = [p.strip() for p in re.split(r'[｜|]', clean) if p.strip()]
+            if len(parts) >= 2 and re.search(r'\d+:\d+', parts[0]):
+                cut_str = parts[0]
+                rest = '｜'.join(parts[1:])
+                cam_split = re.split(r'[：:]', rest, maxsplit=1)
+                if len(cam_split) == 2 and len(cam_split[0]) <= 40:
+                    camera_str, action_str = cam_split[0].strip(), cam_split[1].strip()
+                else:
+                    camera_str, action_str = '動態跟拍', rest
+                shots.append({
+                    'action': action_str[:500],
+                    'camera': camera_str[:360],
+                    'cut': cut_str[:200],
+                })
+            elif clean:
+                shots.append({
+                    'action': clean[:500],
+                    'camera': '依動作路徑動態跟拍',
+                    'cut': f'本段第 {len(shots) + 1} 鏡',
+                })
+        if not shots:
+            return None
+        shots = shots[:5]
+        if not ending_note:
+            ending_note = shots[-1]['action'][-180:]
+        act_obj = _act({'title': title, 'shots': shots, 'ending': ending_note[:360]})
+        parsed_acts.append(act_obj)
+        beats.append(f"{title}：{shots[0]['action'][:160]}"[:400])
+    summary_text = (outline_head[:1200] + '\n' if outline_head else '') + ' / '.join(a['title'] for a in parsed_acts)
+    return _text(summary_text, 2000), beats, parsed_acts
+
+
+def _ask(system, context, slot_images=None):
+    guide = agent.auto_matched_style_guide(json.dumps(context, ensure_ascii=False))
+    full_system = (
+        system + '\n請只輸出單一合法 JSON 物件，不要加任何前後說明文字。\n'
+        + STORYBOARD_CRAFT_RULES + guide
+    )
+    user_msg = {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}
+    messages = agent._attach_vision_to_messages(
+        [{'role': 'system', 'content': full_system}, user_msg],
+        slot_images,
+    )
     if agent._token_count(messages) + 4096 > agent.CONTEXT_SOFT_LIMIT:
         raise ValueError('分鏡輸入超出上下文預算。')
     response = agent._json_request('/v1/chat/completions', {
         'model': 'bonsai27b', 'messages': messages, 'max_tokens': 4096,
-        'temperature': .45, 'response_format': {'type': 'json_object'},
-        'chat_template_kwargs': {'enable_thinking': False},
+        'temperature': .65, 'top_p': .95, 'min_p': .05,
+        'cache_prompt': True,
+        'chat_template_kwargs': {'enable_thinking': True},
+        'reasoning_budget_tokens': 1024,
+        'reasoning_budget_message': agent.BUDGET_MESSAGE,
     })
     choice = response['choices'][0]
     if choice.get('finish_reason') == 'length':
         raise ValueError('分鏡回覆截斷。')
-    return json.loads(choice['message']['content'])
+    return _extract_json(choice['message'].get('content'))
 
 
 def _shot(shot):
     if not isinstance(shot, dict):
         raise ValueError('鏡頭格式不正確。')
-    return {key: _text(shot.get(key), 125) for key in ('action', 'camera', 'cut')}
+    return {
+        'action': _text(shot.get('action'), 500),
+        'camera': _text(shot.get('camera'), 360),
+        'cut': _text(shot.get('cut'), 200),
+    }
 
 
 def _text(value, limit):
@@ -88,8 +184,8 @@ def _act(value):
     shots = value.get('shots')
     if not isinstance(shots, list) or not 1 <= len(shots) <= 5:
         raise ValueError('每段須有 1–5 鏡。')
-    return {'title': _text(value.get('title'), 40), 'shots': [_shot(row) for row in shots],
-            'ending': _text(value.get('ending'), 220)}
+    return {'title': _text(value.get('title'), 60), 'shots': [_shot(row) for row in shots],
+            'ending': _text(value.get('ending'), 360)}
 
 
 def _retry(write):
@@ -110,6 +206,8 @@ def _run(root, table, data, gpu_lock, outline_only):
     try:
         agent.ensure_bonsai_warm()
         plan = data['current']
+        slot_images = agent.resolve_slot_images(plan['settings'].get('image_slots'))
+        ask = (lambda sys_p, ctx: _ask(sys_p, ctx, slot_images)) if slot_images else _ask
         if plan.get('revision'):
             rev = plan['revision']
             index = rev['act']
@@ -120,64 +218,69 @@ def _run(root, table, data, gpu_lock, outline_only):
                        'window': plan['windows'][index], 'incoming': incoming, 'next_act': next_act,
                        'outline': plan['outline'], 'shared': plan['settings']['kitchen_shared_setup']}
             if rev['shot'] is None:
-                updated = _retry(lambda: _act(_ask(
+                updated = _retry(lambda: _act(ask(
                     '修訂指定 ACT。保留時間窗、接續與角色綁定。JSON：title, shots[{action,camera,cut}], ending。', context)))
             else:
                 updated = copy.deepcopy(old)
-                replacement = _retry(lambda: _shot(_ask(
+                replacement = _retry(lambda: _shot(ask(
                     '只重寫指定鏡頭。保留其時間點與前後鏡銜接。JSON：action, camera, cut。', context)))
                 replacement['cut'] = old['shots'][rev['shot']]['cut']
                 updated['shots'][rev['shot']] = replacement
             if next_act and updated['ending'] != old['ending']:
                 # Keep the following act's own ending so later acts stay valid.
                 next_context = dict(context, incoming=updated['ending'], act=next_act)
-                opening = _retry(lambda: _shot(_ask(
+                opening = _retry(lambda: _shot(ask(
                     '只改下一段的第一鏡，接起新的上段結尾並保留原切點。JSON：action, camera, cut。', next_context)))
                 opening['cut'] = next_act['shots'][0]['cut']
                 plan['acts'][index + 1]['shots'][0] = opening
             plan['acts'][index] = updated
             del plan['revision']
             _save(root, table, data)
+        authored = _parse_authored_draft(plan['story'], plan['windows']) if not plan.get('revision') else None
         if not plan['outline']:
-            def outline():
-                result = _ask(
-                    '寫全片大綱與逐段事件。時間窗由程式固定。只回 JSON：outline（字串），beats（每個時間窗一個事件字串）。',
-                    {'story': plan['story'], 'settings': plan['settings'], 'windows': plan['windows']})
-                beats = result['beats']
-                if not isinstance(beats, list) or len(beats) != len(plan['windows']):
-                    raise ValueError('大綱的事件數量與時間窗不同。')
-                return _text(result['outline'], 1600), [_text(beat, 220) for beat in beats]
-            plan['outline'], plan['beats'] = _retry(outline)
+            if authored is not None:
+                plan['outline'], plan['beats'], _ = authored
+            else:
+                def outline():
+                    result = ask(
+                        '寫全片大綱與逐段事件。若 story 已包含具體分鏡與招式運鏡，完整吸收保留其精華與場景設定，勿退化成空泛摘要。'
+                        '時間窗由程式固定。只回 JSON：outline（字串），beats（每個時間窗一個具體事件與視覺亮點字串）。',
+                        {'story': plan['story'], 'settings': plan['settings'], 'windows': plan['windows']})
+                    beats = result['beats']
+                    if not isinstance(beats, list) or len(beats) != len(plan['windows']):
+                        raise ValueError('大綱的事件數量與時間窗不同。')
+                    return _text(result['outline'], 2000), [_text(beat, 400) for beat in beats]
+                plan['outline'], plan['beats'] = _retry(outline)
             _save(root, table, data)
         if outline_only:
             data['state'] = 'outlined'
             return
+        if authored is not None and not plan['acts']:
+            plan['acts'] = authored[2]
+            _save(root, table, data)
         for i in range(len(plan['acts']), len(plan['windows'])):
             context = {'outline': plan['outline'], 'beat': plan['beats'][i],
+                       'source_draft': plan['story'][:4000],
                        'window': plan['windows'][i], 'shared': plan['settings']['kitchen_shared_setup'],
                        'slots': plan['settings']['image_slots'],
                        'incoming': plan['acts'][-1]['ending'] if plan['acts'] else '',
                        'final_act': i == len(plan['windows']) - 1}
-            plan['acts'].append(_retry(lambda: _act(_ask(
-                '只寫本段。跨鏡延續同一動作，中段保留段尾動作給下一段，不加片尾。'
-                '回 JSON：title, shots[{action,camera,cut}], ending。每個 cut 寫段內秒數與切點。', context))))
+            plan['acts'].append(_retry(lambda: _act(ask(
+                '只寫本段（建議 3–4 鏡）。跨鏡延續同一動作，中段保留未完動勢給下一段接續，不擅自加片尾定格。'
+                '嚴禁相鄰鏡頭重複句型或空泛對拳，具體寫出招式力學、服裝風塵反應與多變焦段運鏡。'
+                '回 JSON：title, shots[{action,camera,cut}], ending。每個 cut 寫段內秒數與動作切點。', context))))
             _save(root, table, data)
         build_request(plan)
         data['state'] = 'ready'
     except Exception as exc:
         data.update(state='failed', error=str(exc))
     finally:
-        try:
-            agent.stop_bonsai()
-        except Exception as exc:
-            data.update(state='failed', error=str(exc))
-        finally:
-            with LOCK:
-                try:
-                    _write(root, table, data)
-                finally:
-                    RUNNING.discard(table)
-                    gpu_lock.release()
+        with LOCK:
+            try:
+                _write(root, table, data)
+            finally:
+                RUNNING.discard(table)
+                gpu_lock.release()
 
 
 def begin(root, body, gpu_lock):
@@ -217,7 +320,10 @@ def begin(root, body, gpu_lock):
                 settings = dict(body['settings'])
                 settings.pop('prompt', None)
                 settings.pop('kitchen_menu', None)
-                plan = {'story': _text(body.get('story'), 12000), 'outline': '', 'acts': [],
+                raw_story = body.get('story')
+                if not isinstance(raw_story, str) or not raw_story.strip() or len(raw_story) > 12000:
+                    raise ValueError('分鏡欄位空白或過長。')
+                plan = {'story': raw_story.strip(), 'outline': '', 'acts': [],
                         'settings': settings, 'windows': timeline(settings['max_seconds'], settings['segment_seconds'])}
             else:
                 raise ValueError('未知的分鏡操作。')
@@ -268,7 +374,16 @@ def cook(root, body, start):
         plan = data['current']
         if plan.get('job_id'):
             return {'id': plan['job_id']}
-        job = start(build_request(plan))
+        req = build_request(plan)
+    agent.stop_bonsai()
+    with LOCK:
+        data = _read(root, table)
+        if not data or data['state'] != 'ready' or body.get('version') != data['current']['version']:
+            raise ValueError('請確認目前已完成的分鏡版本。')
+        plan = data['current']
+        if plan.get('job_id'):
+            return {'id': plan['job_id']}
+        job = start(req)
         plan['job_id'] = job['id']
         _write(root, table, data)
         return job

@@ -40,6 +40,11 @@ def comfy(cfg, path, payload=None, timeout=60):
 
 
 def queue_prompt(cfg, graph):
+    try:
+        from film_v2 import teppan_agent
+        teppan_agent.stop_bonsai()
+    except Exception:
+        pass
     check_cancelled(cfg)
     result = comfy(cfg, '/prompt', {'prompt': graph, 'client_id': CLIENT_ID})
     if result.get('error') or not result.get('prompt_id'):

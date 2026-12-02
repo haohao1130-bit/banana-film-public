@@ -114,9 +114,9 @@ def native_h3_clips(menu, dish_seconds, cap=DEFAULT_CAP):
                 return None
             clips.append((float(marker[2]), body))
         for i, (seconds, _) in enumerate(clips, 1):
-            if not MIN_CLIP - 1e-6 <= seconds <= limit + 1e-6:
+            if not MIN_CLIP - 1e-6 <= seconds <= cap + 1e-6:
                 raise ValueError(f'H3 全咒第 {i} 段標了 {seconds:g} 秒；每段需介於 '
-                                 f'{MIN_CLIP:.2f}–{limit:g} 秒。')
+                                 f'{MIN_CLIP:.2f}–{cap:g} 秒。')
         return clips
     if source.startswith('subject_definitions:'):
         seconds = dish_seconds if isinstance(dish_seconds, (int, float)) else cap

@@ -109,6 +109,8 @@ class Handler(colab.Handler):
 
     def do_POST(self):
         if self.path == '/api/5070/switch':
+            from film_v2 import teppan_agent
+            teppan_agent.stop_bonsai()
             from banana_mv.room_switch import switch
             return switch(self, 'mv', app.backend, app.GPU_LOCK)
         if self.path in ("/api/film/kitchen/storyboard", "/api/film/kitchen/storyboard-cook"):
@@ -133,11 +135,7 @@ class Handler(colab.Handler):
                 return self.send_json({"error": "蕉彌正在開炒，請等這道菜完成。"}, 409)
             from film_v2 import teppan_agent
             try:
-                try:
-                    result = teppan_agent.kitchen_chat(self.body_json(), progress=set_teppan_status)
-                finally:
-                    set_teppan_status('releasing')
-                    teppan_agent.stop_bonsai()
+                result = teppan_agent.kitchen_chat(self.body_json(), progress=set_teppan_status)
                 set_teppan_status('ready')
                 return self.send_json(result)
             except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
