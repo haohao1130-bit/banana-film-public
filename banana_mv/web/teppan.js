@@ -1644,6 +1644,21 @@ $('menu-form').onsubmit = event => {
   if (directorEnabled) return directorOrder(menu);
   placeOrder(menu);
 };
+document.querySelectorAll('#quick-prompts [data-quick]').forEach(btn => {
+  btn.onclick = () => {
+    const text = btn.dataset.quick || '';
+    if (!text) return;
+    if (text === '整理大綱') {
+      $('menu').value = text;
+      $('menu-form').requestSubmit();
+      return;
+    }
+    const cur = $('menu').value.trim();
+    $('menu').value = cur ? cur + '\n' + text : text;
+    autoGrow();
+    $('menu').focus();
+  };
+});
 $('menu').addEventListener('keydown', event => {
   // 電腦上 Enter 送出、Shift+Enter 換行；手機輸入法照常換行。
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(pointer: fine)').matches &&
