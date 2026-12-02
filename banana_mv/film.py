@@ -753,8 +753,10 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
     task['genres']=[GENRES[g] for g in req.get('genres',[])]
     if motion_prefix(job, seg):
         task['motion_context']='The first five render frames continue the preceding clip and are trimmed before delivery. Continue its motion into this local event; do not replay the previous event. Context is not another actor or numbered Picture reference.'
-    if tail or deferred_tail:
-        task['continuity_reference']=('<Picture 1> is the previous final frame anchor provided only at H3 render time. '
+    if tail:
+        task['continuity_reference']='<Picture 1> is the previous last frame anchored at frame zero. Continue from its exact composition, poses, and eyelines; this image is not another actor.'
+    elif deferred_tail:
+        task['continuity_reference']=('<Picture 1> is the previous last frame anchored at frame zero, supplied when H3 renders. '
              'Continue the same ongoing scene and poses at the opening without replaying the previous event. '
              'This is not an actor or a character reference.')
     if correction:task.update(original_prompt=base,local_correction=correction)
