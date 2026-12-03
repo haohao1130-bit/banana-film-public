@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v17">
-  <script defer src="teppan.js?v=teppan-settings-v17"></script>
+  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v18">
+  <script defer src="teppan.js?v=teppan-settings-v18"></script>
 </head>
 <body>
   <div class="app">
@@ -226,14 +226,15 @@
         <button type="button" class="chip" data-quick="整理大綱">📋 整理大綱</button>
       </div>
     <p id="profile" class="muted"></p>
-    <p id="settings-locked" class="muted" hidden>開桌後比例、接續方式、解析度、步數、聲音與補圖方式固定；每道秒數和上菜升頻隨時可改。</p>
-    <h3>每道菜秒數</h3>
-    <div class="pills" role="radiogroup" aria-label="每道菜秒數" data-target="seconds">
+    <p id="settings-locked" class="muted" hidden>開桌後比例、接續方式、解析度、步數、聲音與補圖方式固定；每段秒數和上菜升頻隨時可改。</p>
+    <h3>每段拍攝長度</h3>
+    <div class="pills" role="radiogroup" aria-label="每段拍攝長度" data-target="seconds">
       <button type="button" data-value="auto">自動估片長</button>
       <button type="button" data-value="5">5s</button>
       <button type="button" data-value="10">10s</button>
       <button type="button" data-value="15">15s</button>
     </div>
+    <p class="muted">5／10／15 秒都是每段的長度；段數依分鏡表，全片不只一段。</p>
     <p id="seconds-cap-hint" class="muted" hidden>目前解析度每段最多 10 秒。</p>
     <h3>畫面比例</h3>
     <div class="pills initial" role="radiogroup" aria-label="畫面比例" data-target="aspect">

@@ -566,8 +566,7 @@ for (const group of document.querySelectorAll('.pills')) {
 function singleSegmentCap() {
   const request = job?.request;
   const profileCap = recommendedCap(request ? requestResolution(request) : $('resolution').value);
-  const jobCap = Number(request?.segment_seconds);
-  return jobCap > 0 ? Math.min(jobCap, profileCap) : profileCap;
+  return profileCap;
 }
 function syncPills() {
   const cap = singleSegmentCap();
@@ -597,25 +596,27 @@ function recommendedCap(resolution = $('resolution').value) {
   return Number(resolution) === 720 ? 10 : 15;
 }
 function estimateCap() {
-  return job?.request?.segment_seconds ?? recommendedCap();
+  return selectedSegmentSeconds() ?? recommendedCap(job ? requestResolution(job.request) : undefined);
 }
-function dishSeconds() {
-  const value = $('seconds').value;
-  return value === 'auto' ? 'auto' : Number(value);
+function selectedSegmentSeconds() {
+  const value = Number($('seconds').value);
+  return [5, 10, 15].includes(value) && value <= singleSegmentCap() ? value : null;
 }
+function dishSeconds() { return 'auto'; }
 function profileText() {
   const request = job?.request;
   const aspect = request?.aspect ?? $('aspect').value;
   const resolution = request ? requestResolution(request)
     : $('resolution').value;
   const steps = request?.sampling_steps ?? $('steps').value;
-  const seconds = $('seconds').value === 'auto' ? '自動估片長' : $('seconds').value + '秒';
+  const seconds = $('seconds').value === 'auto' ? '自動估片長' : $('seconds').value + '秒／段';
   const link = (request?.mode ?? $('mode').value) === 'chain5' ? '末五幀' : '首尾幀';
   return `${aspect} · ${link} · ${resolution}P · ${steps}步 · ${seconds}`;
 }
 
 /* ---------- 估價 ---------- */
 function clipWindows(total, cap = 10) {
+  if (cap === 5) return Array(Math.max(1, Math.ceil(total / 5))).fill(5);
   if (total === 5) return [5];
   const minimum = 124 / 24;
   total = Math.max(total, minimum);
@@ -1573,7 +1574,7 @@ function render() {
 /* ---------- 動作 ---------- */
 function editMenu(attempt) {
   $('menu').value = attempt.menu;
-  $('seconds').value = attempt.estimated ? 'auto' : String(attempt.seconds);
+  // Keep the per-ACT selection; old take duration is a full-film value.
   syncPills();
   autoGrow();
   scheduleEstimate();
@@ -1670,7 +1671,8 @@ async function firstRequest(menu, seconds) {
     project_name: $('name').value.trim(), prompt, image_slots: slots,
     kitchen_menu: menu, kitchen_shared_setup: shared,
     max_seconds: seconds, duration_preference: 'selector',
-    segment_seconds: recommendedCap(resolution), mode: $('mode').value === 'chain5' ? 'chain5' : 'chain', sound_mode: $('sound').value, aspect,
+    segment_seconds: selectedSegmentSeconds() ?? recommendedCap(resolution),
+    ...(selectedSegmentSeconds() ? {fixed_segment_seconds: selectedSegmentSeconds()} : {}), mode: $('mode').value === 'chain5' ? 'chain5' : 'chain', sound_mode: $('sound').value, aspect,
     width: renderWidth(aspect, resolution),
     sampling_steps: Number($('steps').value),
     auto_cast_frames: $('cast-frames').checked, cast_fitting: $('cast-fitting').checked,
@@ -2089,7 +2091,7 @@ function storyboardTiming(draft) {
     longest = Math.max(longest, end - start);
     total = end;
   }
-  const cap = [6, 10, 15].find(value => value >= longest);
+  const cap = [5, 6, 10, 15].find(value => value >= longest);
   return cap && total <= 300 ? {total, cap} : null;
 }
 async function handoffDraft(draft, seconds = dishSeconds(), auto = false) {
@@ -2100,7 +2102,7 @@ async function handoffDraft(draft, seconds = dishSeconds(), auto = false) {
     }
     applyDraftSetup(draft);
   }
-  return startStoryboard(timing?.total ?? (seconds === 'auto' ? 30 : seconds), timing?.cap ?? recommendedCap(), draft, null, auto);
+  return startStoryboard(timing?.total ?? (seconds === 'auto' ? 30 : seconds), timing?.cap ?? selectedSegmentSeconds() ?? recommendedCap(), draft, null, auto);
 }
 async function startStoryboard(total, cap, line = '', spec = null, auto = false) {
   if (job || pending) return;
@@ -2126,7 +2128,8 @@ async function startStoryboard(total, cap, line = '', spec = null, auto = false)
     render();
   }
   settings.segment_seconds = cap;
-  settings.composer_seconds = String(spec?.seconds ?? $('seconds').value);
+  settings.composer_seconds = $('seconds').value;
+  if (spec?.fixed_segment_seconds) settings.fixed_segment_seconds = spec.fixed_segment_seconds;
   if (spec) Object.assign(settings, {aspect: spec.aspect,
     width: renderWidth(spec.aspect, spec.resolution),
     sampling_steps: spec.sampling_steps, sound_mode: spec.sound_mode, mode: spec.mode});
@@ -2315,7 +2318,6 @@ function commonSettingsUpdate(body) {
 function shootingSnapshot() {
   const req = job?.request;
   const resolution = req ? requestResolution(req) : Number($('resolution').value);
-  const oldPlan = storyboard?.current?.settings;
   return {
     resolution,
     aspect: req?.aspect ?? $('aspect').value,
@@ -2324,13 +2326,12 @@ function shootingSnapshot() {
     mode: req?.mode ?? $('mode').value,
     seconds: dishSeconds(),
     locked: Boolean(job),
-    ...(!job && oldPlan?.segment_seconds && requestResolution(oldPlan) === resolution
-      ? {segment_seconds: Math.min(Number(oldPlan.segment_seconds), recommendedCap(resolution))} : {}),
+    ...(selectedSegmentSeconds() ? {segment_seconds: selectedSegmentSeconds(), fixed_segment_seconds: selectedSegmentSeconds()} : {}),
   };
 }
 function commitShooting(spec) {
   for (const [field, value] of Object.entries({resolution: spec.resolution, aspect: spec.aspect,
-      steps: spec.sampling_steps, sound: spec.sound_mode, mode: spec.mode, seconds: spec.seconds}))
+      steps: spec.sampling_steps, sound: spec.sound_mode, mode: spec.mode}))
     $(field).value = String(value);
   syncPills();
 }
@@ -2417,14 +2418,14 @@ async function adoptForContinuity(base, order) {
   }
   return true;
 }
-function trialTiming(cue, selected = 'auto', resolution = 480) {
+function trialTiming(cue, selected = 'auto', resolution = 480, segment = null) {
   const prose = commandProse(cue);
   const min = prose.match(/(?:大概拍|總長|全片|大概|約|拍|片長)\s*(\d+(?:\.\d+)?|[一二兩三四五])\s*分鐘/);
   const total = prose.match(/(?:總共|全片|總長|片長|大概拍|拍|做成)\s*(\d+)\s*秒/);
-  const cap = prose.match(/(?:每段(?:最多)?\s*(6|10|15)\s*秒|(6|10|15)\s*秒(?:一段|\/段))/);
+  const cap = prose.match(/(?:每段(?:最多)?\s*(5|6|10|15)\s*秒|(5|6|10|15)\s*秒(?:一段|\/段))/);
   const small = {一:1,二:2,兩:2,三:3,四:4,五:5};
   return {total: min ? Math.round((small[min[1]] ?? Number(min[1])) * 60) : total ? Number(total[1]) :
-    selected === 'auto' ? 30 : Number(selected), cap: cap ? Number(cap[1] || cap[2]) : recommendedCap(resolution)};
+    selected === 'auto' ? 30 : Number(selected), cap: cap ? Number(cap[1] || cap[2]) : segment ?? recommendedCap(resolution)};
 }
 async function startTrial(cue, total, cap) {
   if (!cue) return showFeedback('請在聊天輸入「試寫：」加上想拍的劇情。');
@@ -2444,7 +2445,7 @@ async function directorOrder(message) {
   const trial = message.match(/^(?:試寫不開拍|試寫|模擬製片)\s*[：:，,]?\s*([\s\S]*)$/u);
   if (trial) {
     const cue = trial[1].trim() || directorTurns.findLast(t => t.role === 'user')?.content || '';
-    const t = trialTiming(cue, dishSeconds(), Number($('resolution').value));
+    const t = trialTiming(cue, dishSeconds(), Number($('resolution').value), selectedSegmentSeconds());
     return startTrial(cue, t.total, t.cap);
   }
   const setupCommand = message.match(/^(?:更新)?共同設定[ \t]*[：:]?[ \t]*(?:\r?\n([\s\S]*))?$/);
@@ -2630,7 +2631,6 @@ async function directorOrder(message) {
       ? '收到完整拍攝稿。可以直接開炒，或告訴我想調整哪裡。'
       : block ? reply.replace(block[0], '').trim() || '這版分鏡好了。' : reply}];
     if (draft && !checkedShooting && !storyboard && seconds !== null) {
-      $('seconds').value = String(seconds);
       if (pendingOrder) pendingOrder.seconds = seconds;
       savePending();
       syncPills();
@@ -2680,8 +2680,9 @@ async function directorOrder(message) {
 }
 
 function looksLikeActScript(value) {
-  return /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
-    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*\d+/im.test(value);
+  return (/^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
+    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*\d+/im.test(value)) ||
+    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*\d+[ \t]*段?[ \t]*[（(｜|:：][ \t]*\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至]/im.test(value);
 }
 async function importActScript(raw) {
   if (job || pending || restoring || storyboard?.state === 'writing')
@@ -2695,7 +2696,7 @@ async function importActScript(raw) {
     const settings = await firstRequest('', dishSeconds());
     if (!saveTable()) return;
     const result = await storyboardPost('storyboard', {action: 'import_script', table: tableId, story: raw, settings,
-      preview: true, composer_seconds: String(dishSeconds())}, '匯入逐鏡 ACT');
+      preview: true, composer_seconds: $('seconds').value}, '匯入逐鏡 ACT');
     storyboard = result;
     $('shared').value = result.current.settings.kitchen_shared_setup;
     storyboardFocus = storyboardAuto = storyboardShowVersion = null;

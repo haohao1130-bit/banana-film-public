@@ -71,6 +71,8 @@ def clip_windows(total, cap=DEFAULT_CAP, minimum=MIN_CLIP):
     if not isinstance(total, (int, float)) or isinstance(total, bool) or not math.isfinite(total):
         raise ValueError('秒數需為有限數字。')
     cap = float(cap)
+    if cap == 5:
+        return [5.0] * max(1, math.ceil(float(total) / 5 - 1e-9))
     total = max(float(total), minimum)
     count = max(1, math.ceil(total / cap - 1e-9))
     if count == 1:

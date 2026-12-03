@@ -380,7 +380,7 @@ def kitchen_delivery(menu):
     intro, sections = timeline
     duration = sum(seconds for seconds, _ in sections)
     longest = max(seconds for seconds, _ in sections)
-    ceiling = next((limit for limit in (6, 10, 15) if longest <= limit), None)
+    ceiling = next((limit for limit in (5, 6, 10, 15) if longest <= limit), None)
     if ceiling is None:
         raise ValueError('拍攝稿每段最多 15 秒。')
     delivery = {'max_seconds': duration, 'segment_seconds': ceiling,

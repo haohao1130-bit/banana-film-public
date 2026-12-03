@@ -4,7 +4,7 @@ import re
 ASPECTS = ('16:9', '9:16', '4:5', '1:1')
 RESOLUTIONS = (480, 576, 720)
 STEPS = (6, 8)
-CAPS = (6, 10, 15)
+CAPS = (5, 6, 10, 15)  # 6 retained for older saved drafts
 SOUND = ('auto', 'ambient', 'dialogue')
 MODES = ('chain', 'chain5')
 _CHAT_ONLY = re.compile(r'(?:先聊聊?(?=[，、。！；,\s]|$)|只(?:想)?聊|只討論|(?:不要|不用|不必|先不|別)(?:急著)?(?:寫稿|出稿|交稿|交分鏡|產生分鏡|寫分鏡))')
@@ -58,12 +58,15 @@ def shooting_settings(selected, text, *, discussion=False):
         cap = _max_cap(resolution)
     current = dict(resolution=resolution, sampling_steps=steps, aspect=aspect, sound_mode=sound,
                    mode=mode, seconds=total, segment_seconds=cap)
+    if selected.get('fixed_segment_seconds') == cap and cap in (5, 10, 15):
+        current['fixed_segment_seconds'] = cap
     # Pasted scripts use the existing manual/KEEP path. Do not scrape prior
     # messages, dialogue, examples, comparisons or negated settings.
     prose = re.sub(r'「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"', ' ',text)
     chat_only = discussion or bool(_CHAT_ONLY.search(prose))
     if cap > _max_cap(resolution) and chat_only:
         cap = current['segment_seconds'] = _max_cap(resolution)
+        current.pop('fixed_segment_seconds', None)
     if _CLOCK.search(text) or len(text) > 800 or chat_only:
         return current, chat_only
     fragments = [part.strip() for part in re.split(r'[，。；、,;\n]', text) if part.strip()]
@@ -118,6 +121,10 @@ def shooting_settings(selected, text, *, discussion=False):
         raise ValueError('這桌已開拍，比例、解析度、步數、聲音和接續方式不能改；要換規格請新開一桌。')
     if current['seconds'] != 'auto':
         _timeline(current['seconds'],current['segment_seconds'])
+    if current.get('fixed_segment_seconds') and current['segment_seconds'] in (5, 10, 15):
+        current['fixed_segment_seconds'] = current['segment_seconds']
+        if current['seconds'] != 'auto' and current['seconds'] % current['segment_seconds']:
+            raise ValueError(f"固定每段 {current['segment_seconds']} 秒時，全片需是它的倍數；不指定全長就依分鏡段數相乘。")
     return current, chat_only
 
 def shooting_context(spec, chat_only, slots):
@@ -131,7 +138,10 @@ def shooting_context(spec, chat_only, slots):
         '可引用圖片槽': ['@圖片'+str(i) for i,slot in enumerate(slots[:8],1) if slot],
         '可選比例': ASPECTS,'可選解析度':RESOLUTIONS,'可選採樣步數':STEPS,
         '分段上限選項': [v for v in CAPS if v <= _max_cap(spec['resolution'])],
-        '規則': '不要另猜已選值、時間表、空圖槽。若總長為 auto，可以提議片長；分段須連續、不超上限；全片只有 5 秒時可做為單一段，其他分段每段至少 6 秒。'
+        '規則': ('分段按故事或 ACT 表決定段數 N，每個 ACT 固定 ' + str(spec['fixed_segment_seconds']) +
+                 ' 秒；全片是 N 乘以單段秒數，不可把每段秒數當成全片。ACT 標題用全片累計時間，不要重設為 00:00。'
+                 if spec.get('fixed_segment_seconds') else
+                 '不要另猜已選值、時間表、空圖槽。若總長為 auto，可提議片長；分段須連續且合乎上限。')
     }
 
 def normalize_subshots(draft, expected):
@@ -175,6 +185,14 @@ def finalize_chat(reply,spec,chat_only,slots,source=''):
     draft=re.sub(r'^([ \t]*)【(共同|共用)[設设]定】',r'\1【\2設定】',draft,flags=re.M)
     if spec['seconds'] != 'auto':
         draft=normalize_subshots(draft,_timeline(spec['seconds'],spec['segment_seconds']))
+    else:
+        stamps = list(_CLOCK.finditer(draft))
+        if stamps:
+            total_hint = max(int(m[3])*60+int(m[4]) for m in stamps)
+            try:
+                draft=normalize_subshots(draft,_timeline(total_hint,spec['segment_seconds']))
+            except ValueError:
+                pass
     windows=[(int(a)*60+int(b),int(c)*60+int(d)) for a,b,c,d in _CLOCK.findall(draft)]
     total=windows[-1][1] if windows else 0
     selected=spec['seconds']
@@ -182,7 +200,7 @@ def finalize_chat(reply,spec,chat_only,slots,source=''):
     if not windows or (selected!='auto' and total!=selected) or not 5<=total<=300:
         return '這次分鏡時間沒有對上已選片長，原稿保留，請再試一次。', 'clarify', None
     try:
-        if _timeline(total,cap)!=windows:
+        if _timeline(total,cap)!=windows or (spec.get('fixed_segment_seconds') and total % cap):
             raise ValueError()
     except ValueError:
         return '這次分鏡的每段時間沒有對上分段設定，原稿保留，請再試一次。','clarify',None

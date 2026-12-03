@@ -78,6 +78,22 @@ class Specs(unittest.TestCase):
         self.assertIn('[00:03-00:06]',result)
         self.assertEqual(finalize_chat(text.replace('03-00:06','03-00:07'),spec,False,[])[1],'clarify')
 
+    def test_fixed_segment_selector_preserves_multiple_acts(self):
+        from film_v2.teppan_storyboard import timeline
+        for cap in (5, 10, 15):
+            def clock(t):
+                return f'{t//60:02d}:{t%60:02d}'
+            spec, _ = shooting_settings({**BASE, 'seconds':'auto', 'segment_seconds':cap,
+                                          'fixed_segment_seconds':cap}, '交稿')
+            candidates = draft(*(f'【{clock(i*cap)}-{clock((i+1)*cap)}】' for i in range(3)))
+            # Two nested shots remain shots, not extra ACT headers.
+            candidates = candidates.replace('0:00-0:03', '第一鏡') if cap == 5 else candidates
+            _, state, fields = finalize_chat(candidates, spec, False, [])
+            self.assertEqual(state, 'draft', cap)
+            self.assertEqual(fields['total_seconds'], cap * 3)
+            self.assertEqual(fields['fixed_segment_seconds'], cap)
+        self.assertEqual(len(timeline(300, 5)), 60)
+
     def test_04_api_multiturn_baseline_replay(self):
         request={'shooting':{**BASE,'aspect':'4:5'},'history':[
             {'role':'user','content':'雨夜公車，先聊。'},

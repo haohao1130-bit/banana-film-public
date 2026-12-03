@@ -640,6 +640,8 @@ def kitchen_chat(body, progress=lambda phase: None):
                    '只在 ACT 標題用【mm:ss - mm:ss】，完全照拍攝設定的分段時間表；'
                    'ACT 內的鏡頭時間用 [mm:ss - mm:ss]，不要用【】。'
                    '每個 ACT 至少一條實際鏡頭，重交完整 draft 區塊，不要開拍。')
+            if fixed := shot.get('fixed_segment_seconds'):
+                fix += f'全片不是 {fixed} 秒；照劇情的 ACT 段數，每段固定 {fixed} 秒，標題用全片累計時間。'
             recovery_context = setup + '\n上一輪交稿修復要求：' + fix
             try:
                 retry = chat(current, slots_summary=str(body.get('slots_summary',''))[:1200],

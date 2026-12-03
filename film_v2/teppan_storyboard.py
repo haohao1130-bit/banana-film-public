@@ -63,10 +63,14 @@ def status(root, table):
 
 
 def timeline(total, cap):
-    if type(total) is not int or not 5 <= total <= 300 or cap not in (6, 10, 15):
-        raise ValueError('全片需為 5–300 整秒，每段上限為 6、10 或 15 秒。')
+    if type(total) is not int or not 5 <= total <= 300 or cap not in (5, 6, 10, 15):
+        raise ValueError('全片需為 5–300 整秒，每段上限為 5、10 或 15 秒。')
     if total == 5:
         return [{'start': 0, 'end': 5}]
+    if cap == 5:
+        if total % 5:
+            raise ValueError('每段 5 秒時，全片秒數需為 5 的倍數。')
+        return [{'start': n, 'end': n + 5} for n in range(0, total, 5)]
     count = math.ceil(total / cap)
     if total < count * 6:
         raise ValueError('這個片長和分段上限會產生不足 6 秒的片段。')
@@ -497,7 +501,7 @@ def begin(root, body, gpu_lock):
         if existing and existing['state'] == 'writing' and existing.get('previous'):
             existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
         if action == 'import_script':
-            from film_v2.teppan_act_import import ACT, parse
+            from film_v2.teppan_act_import import script_rows, parse
             from film_v2.teppan_specs import cap_for_width
             raw = body.get('story')
             settings = dict(body['settings'])
@@ -506,9 +510,10 @@ def begin(root, body, gpu_lock):
             settings.pop('prompt', None)
             settings.pop('kitchen_menu', None)
             cap = cap_for_width(settings['aspect'], settings['width'])
-            settings['segment_seconds'] = cap
+            picked = settings.get('fixed_segment_seconds')
             settings['kitchen_shared_setup'] = str(settings.get('kitchen_shared_setup', '')).strip()
-            first = ACT.search(raw)
+            rows = script_rows(raw)
+            first = rows[0] if rows else None
             append = first and int(first[1]) != 1
             current = existing['current'] if existing else None
             if current and current.get('job_id'):
@@ -525,8 +530,10 @@ def begin(root, body, gpu_lock):
                         x for x in [settings['kitchen_shared_setup'], intro] if x))
             source = re.sub(r'\n[ \t]*`{3}\s*$', '', raw.strip())
             prior = current['windows'] if append else []
-            windows, acts = parse(source, cap, prior)
+            windows, acts = parse(source, cap, prior, picked if picked in (5, 10, 15) and picked <= cap else None)
             windows = prior + windows
+            settings['segment_seconds'] = next(n for n in (5, 10, 15)
+                                                if max(row['end']-row['start'] for row in windows) <= n)
             acts = (current['acts'] if append else []) + acts
             settings['max_seconds'] = windows[-1]['end']
             settings['composer_seconds'] = str(body.get('composer_seconds', 'auto'))
@@ -647,7 +654,7 @@ def build_request(plan):
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
                    teppan_h3_27b=True)
-    if plan.get('imported_script'):
+    if plan.get('imported_script') or plan['settings'].get('fixed_segment_seconds'):
         request['teppan_exact_act_times'] = True
     if drama.enabled(plan):
         request['teppan_drama_card'] = drama.VERSION

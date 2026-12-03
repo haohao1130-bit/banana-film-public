@@ -8,6 +8,20 @@ DASH = r'[-–—－~～至]'
 RANGE = re.compile(rf'^[ \t]*({CLOCK})[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*({END})[ \t]*(?:s|秒)?[ \t]*$', re.I)
 ACT = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*0*(\d+)[ \t]*(?:[｜|:：][ \t]*)?([^\r\n】]*?)[ \t]*】?[ \t]*$', re.I | re.M)
 SHOT = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*0*(\d+)[ \t]*(?:[｜|:：][ \t]*)?([^\r\n】]*?)[ \t]*】?[ \t]*$', re.I | re.M)
+# Story drafts also commonly use a Chinese scene hierarchy: six named
+# chapters containing consecutively numbered filming segments.
+PART = re.compile(rf'^[ \t]*(?:#{{1,6}}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*0*(\d+)[ \t]*(?:段[ \t]*)?(?:[（(｜|:：][ \t]*)({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{CLOCK}[ \t]*(?:s|秒)?)[ \t]*[）)】]*[ \t]*(?:[：:｜|][ \t]*([^\r\n]+))?[ \t]*$', re.I | re.M)
+CHAPTER = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?第[一二三四五六七八九十百\d]+幕[^\r\n]*$', re.M)
+
+def script_rows(story):
+    return list(ACT.finditer(story)) or list(PART.finditer(story))
+
+def _part_body(text):
+    chapter = CHAPTER.search(text)
+    if chapter:
+        text = text[:chapter.start()]
+    return re.sub(r'\n[ \t]*(?:-{3,}|\*{3,})[ \t]*$', '', text.strip()).strip()
+
 SPEAKER = re.compile(r'^[ \t]*(S[1-8])(?=\W|$)', re.I)
 SPOKEN = re.compile(r'(?:說|問|詢問|開口|答)[ \t]*[：:][ \t]*$')
 QUOTE = re.compile(r'^「([^」]+)」[。！!？?]?$')
@@ -49,12 +63,13 @@ def _stamp(value):
     whole, frac = divmod(secs, 1000)
     return f'{mins:02d}:{whole:02d}' + (f'.{frac:03d}'.rstrip('0') if frac else '')
 
-def parse(story, cap, previous=()):
-    rows = list(ACT.finditer(story))
+def parse(story, cap, previous=(), default_length=None):
+    rows = script_rows(story)
+    chinese = bool(rows and rows[0].re is PART)
     if not rows:
         raise ValueError('請從 ACT01 開始貼逐鏡稿。')
-    if len(rows) + len(previous) > 34:
-        raise ValueError('一桌最多 34 段。')
+    if len(rows) + len(previous) > 60:
+        raise ValueError('一桌最多 60 段、全片最多 5 分鐘。')
     cursor = previous[-1]['end'] if previous else 0
     windows, acts = [], []
     for index, row in enumerate(rows):
@@ -63,27 +78,31 @@ def parse(story, cap, previous=()):
             raise ValueError(f'這桌下一段應是 ACT{no:02d}；請從該段貼起，或把完整稿從 ACT01 貼上。')
         start, trailer = row.end(), (rows[index + 1].start() if index + 1 < len(rows) else len(story))
         body = story[start:trailer].strip()
+        if chinese:
+            body = _part_body(body)
         headings = list(SHOT.finditer(body))
-        if not headings or len(headings) > 12:
+        if (not headings and not (chinese and body)) or len(headings) > 12:
             raise ValueError(f'ACT{no:02d} 請提供 1–12 個逐鏡 SHOT 標題。')
         payloads = [body[h.end():headings[i + 1].start() if i+1 < len(headings) else len(body)].strip()
                     for i, h in enumerate(headings)]
         if any(not part for part in payloads) or [int(h[1]) for h in headings] != list(range(1, len(headings)+1)):
             raise ValueError(f'ACT{no:02d} 的 SHOT 缺內容或編號未連續。')
-        ranges = [_range(h[2]) if h[2] else None for h in headings]
+        if chinese and not headings:
+            payloads = [body]
+        ranges = [_range(h[2]) if h[2] else None for h in headings] or [None]
         known = [r for r in ranges if r]
         first = known[0][0] if known else 0
         offset = cursor if cursor and first == cursor else 0
         valid_ends = [end-offset for _,end in known if end is not None]
         act_range = _range(row[2]) if row[2] else (cursor, None)
         a, b = act_range
-        if a != cursor and a != 0:
+        if a != cursor and (chinese or a != 0):
             raise ValueError(f'ACT{no:02d} 與上一段不連續。')
         length = (b-a) if b is not None else (max(valid_ends) if valid_ends and ranges[-1] and ranges[-1][1] is not None else None)
         if length is None:
             weights = [max(1.35, 0.9 + sum(len(q) for q in re.findall(r'「([^」\n]+)」', text))/4.3)
                        for text in payloads]
-            length = min(cap, max(5, math.ceil(sum(weights))))
+            length = default_length or min(cap, max(5, math.ceil(sum(weights))))
         if not float(length).is_integer() or not (5 <= length <= cap):
             raise ValueError(f'ACT{no:02d} 是 {length:g} 秒；目前解析度每段最多 {cap} 秒，請保留完整 ACT 再調整設定。')
         length = int(length)
@@ -105,6 +124,6 @@ def parse(story, cap, previous=()):
             raise ValueError('全片最多 5 分鐘。')
         windows.append({'start':cursor,'end':end})
         ending = next((line.strip() for line in reversed(payloads[-1].splitlines()) if line.strip()), '')
-        acts.append({'title':f'原稿 ACT{no:02d}', 'shots':shots, 'ending':ending[:360]})
+        acts.append({'title':(row[3].strip() if chinese and row[3] else f'原稿 ACT{no:02d}'), 'shots':shots, 'ending':ending[:360]})
         cursor = end
     return windows, acts

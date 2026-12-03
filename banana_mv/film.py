@@ -371,7 +371,8 @@ def normalize_prompt(text,count):
 
 def validate_plan(raw,req,image_count):
     data=parse_object(_text(raw));rows=data.get('segments')
-    if not isinstance(rows,list) or not 1<=len(rows)<=34:raise ValueError('短片需有 1–34 段。')
+    limit = 60 if req.get('kitchen_mode') and req.get('teppan_h3_27b') else 34
+    if not isinstance(rows,list) or not 1<=len(rows)<=limit:raise ValueError(f'短片需有 1–{limit} 段。')
     shared=data.get('shared_setup','')
     if not isinstance(shared,str) or len(shared)>12000:
         raise ValueError('共用角色與場景設定需為文字，最多 12000 字。')
@@ -962,9 +963,12 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         from film_v2.teppan_specs import cap_for_width
         cap = cap_for_width(req.get('aspect', '16:9'), req.get('width'))
         chosen = req.get('max_seconds', 'auto')
+        selected_clip = req.get('fixed_segment_seconds')
+        if selected_clip is not None and (type(selected_clip) is not int or selected_clip not in (5, 10, 15) or selected_clip > cap):
+            raise ValueError(f'此解析度每段最多 {cap} 秒，請選擇可用的每段秒數。')
         if chosen != 'auto' and (type(chosen) not in (int, float) or not math.isfinite(chosen) or not 5 <= chosen <= 300):
             raise ValueError('手動全咒片長需在 5–300 秒。')
-        clips = split_native_h3(story, 10 if chosen == 'auto' else chosen)
+        clips = split_native_h3(story, min(selected_clip or 10, cap) if chosen == 'auto' else chosen)
         for i, (seconds, text) in enumerate(clips, 1):
             if seconds != 5 and not 124/FPS - 1e-8 <= seconds <= cap:
                 raise ValueError(f'第 {i} 段片長超出上限 {cap} 秒或不是合法的 5 秒／5.17 秒以上；多段請分別標 CLIP。')
@@ -1031,7 +1035,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
     minimum_total = 5 if req.get('kitchen_mode') else 6
     if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not minimum_total<=maximum<=300:
         raise ValueError(f'片長上限為 {minimum_total}–300 秒。')
-    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in (6,10,15):raise ValueError('分段上限請選 6、10 或 15 秒。')
+    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in ((5,6,10,15) if req.get('kitchen_mode') else (6,10,15)):raise ValueError('分段秒數不在可用範圍。')
     estimated_storyboard = (req.get('kitchen_mode') and req.get('storyboard_version')
                             and req.get('storyboard_estimated_seconds') is True)
     exact = not estimated_storyboard and (declaration is not None or preference in ('custom', 'selector'))
