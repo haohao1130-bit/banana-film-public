@@ -110,6 +110,10 @@ def _known_names(job, seg, prompt=''):
     names.update(m.group(1) for m in re.finditer(
         r'(?m)^\s*S[1-8]\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
     ))
+    # A declared compound name can be used in full or by a slash-separated
+    # alias. Do not mistake those exact aliases for leaked Chinese directions.
+    names.update(part for name in tuple(names) for part in re.split(r'[/／]', name)
+                 if len(part) >= 2 and _CJK.search(part))
     # An unbound textual actor can also be identified by the same short label
     # in the approved setup, the ACT itself, and a canonical subject definition.
     # This permits only that exact label, not arbitrary CJK prose.
@@ -174,8 +178,7 @@ def pin_imported_dialogue(prompt, locks, event=''):
             binding.setdefault(key, set()).add((matches[0], lock['role'], lock['line']))
     # NPC1–8 do not occupy the eight picture-backed S roles. Give them
     # stable distinct voice tags, but only with a uniquely named subject.
-    known = {(key, next(iter(items))[2]) for key, items in binding.items() if len(items) == 1}
-    known_keys = {key for key, _ in known}
+    known_keys = {key for key, items in binding.items() if len(items) == 1}
     for role, line in _scripted_lines(event):
         key = _line_key(line)
         if key in known_keys or not re.fullmatch(r'NPC[1-8]', role):
@@ -201,7 +204,9 @@ def pin_imported_dialogue(prompt, locks, event=''):
         subject, role, line = next(iter(mapped))
         lead = block[cursor:m.start()]
         previous = cue.search(lead)
-        delivery = (previous['delivery'] or 'says').strip() if previous else 'says'
+        delivery = (previous['delivery'] or '').strip() if previous else ''
+        # Use the canonical verb checked by the attribution validator.
+        delivery = re.sub(r'^\w+', 'says', delivery) if delivery else 'says'
         if previous:
             lead = lead[:previous.start()]
         chunks.append(lead.rstrip(' ,:，：'))
