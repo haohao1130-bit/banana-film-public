@@ -22,6 +22,15 @@ _CJK = re.compile(r'[\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
 _SHOT = re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
 _AUTHORED_SHOT = re.compile(r'^[ \t]*鏡頭[ \t]+([0-9]+)[ \t]*[｜|]', re.M)
+_SCRIPT_ONLY = '當段劇情（原稿未指定鏡頭或切點'
+_EXPLICIT_DIALOGUE = re.compile(
+    r'(?<![A-Za-z0-9])(?:S[1-8]|NPC[0-9]+)(?:\s*[（(][^）)\n]+[）)])?\s*[：:]\s*「([^」]+)」',
+    re.I,
+)
+_AUDIO_DIALOGUE = re.compile(
+    r'Audio\s*[：:]\s*\[\s*(?:S[1-8]|NPC[0-9]+)\s*[｜|][^\]]*\]\s*「([^」]+)」',
+    re.I,
+)
 _H3_SHOT_BODY = re.compile(
     r'^[ \t]*detailed_description[ \t]*:[ \t]*(.*?)^[ \t]*overall_soundscape[ \t]*:',
     re.M | re.S,
@@ -43,8 +52,11 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
         'Ordinary role labels and descriptions must be English, even if the source is Chinese. '
         'With no attached reference, describe the visual in words and do not invent Picture tags. '
         'Translate the approved event into observable English blocking, motion, camera '
-        'and sound. Do not invent, remove or reassign any shots, characters, dialogue, '
-        'props, cut points or outcomes. Replace abstract choreography and technical '
+        'and sound. Preserve authored shots and cut points; if the ACT explicitly has no '
+        'authored shots, choose cuts within its time window without changing the story. '
+        'Do not invent, remove or reassign characters, dialogue, props or outcomes. '
+        'Keep explicitly scripted NPC lines in the designated NPC voice, without inventing a Picture tag. '
+        'Replace abstract choreography and technical '
         'jargon with visible body mechanics, camera placement and reactions. '
         'Directions and cinematography must be in English. Keep Chinese only where '
         'it is an explicitly commissioned spoken line inside <d>...</d>, or an '
@@ -185,10 +197,14 @@ def validate_generated(prompt, job, seg, locks=None):
     locks = _locked_lines(job, seg) if locks is None else locks
     validate_authored_dialogue(prompt, locks)
     # Subject definitions and prose may refer to [Shot N] without declaring a shot.
-    expected = [int(value) for value in _AUTHORED_SHOT.findall(seg['director_plan']['event'])]
+    event = seg['director_plan']['event']
+    expected = [int(value) for value in _AUTHORED_SHOT.findall(event)]
     body = _H3_SHOT_BODY.search(prompt)
     delivered = [int(value) for value in _SHOT.findall(body[1])] if body else []
-    if not expected or expected != list(range(1, len(expected) + 1)) or delivered != expected:
+    if _SCRIPT_ONLY in event and not expected:
+        if not delivered or delivered != list(range(1, len(delivered) + 1)):
+            raise ValueError('27B 需為純 ACT 劇情安排連續編號的 H3 鏡頭。')
+    elif not expected or expected != list(range(1, len(expected) + 1)) or delivered != expected:
         raise ValueError('27B H3 鏡數和已確認中文分鏡不同，不得合鏡或擅自增鏡。')
     if (job['request'].get('mode') == 'chain'
             and previous_clip_index(seg) is not None and not opens_with_cut(job, seg)):
@@ -196,10 +212,7 @@ def validate_generated(prompt, job, seg, locks=None):
         if re.search(r'<Subject\s+\d+>[^\n]*<Picture\s+1>', definitions):
             raise ValueError('尾幀 Picture 1 僅供接續，不能指派為角色。')
 
-    for match in _DIALOGUE.finditer(prompt):
-        if _CJK.search(match[1]) and not any(
-                _CJK.search(lock['line']) and lock['line'] in match[1] for lock in locks):
-            raise ValueError('27B 產生未經指定的中文台詞；不允許自行新增或翻譯台詞。')
+    _validate_scripted_text_dialogue(prompt, event, locks, job['request']['sound_mode'])
     prose = _DIALOGUE.sub('', prompt)
     for name in sorted(_known_names(job, seg, prompt), key=len, reverse=True):
         prose = prose.replace(name, '')
@@ -208,6 +221,31 @@ def validate_generated(prompt, job, seg, locks=None):
         raise ValueError('H3 英文稿含中文導演描述（僅原角色名與指定 <d> 台詞可保留）：'
                          + prose[max(0, conflict.start()-14):conflict.start()+25]
                          + ' Use the English role description and stable <Subject N> in all sections; do not repeat the rejected Chinese phrase.')
+
+
+def _validate_scripted_text_dialogue(prompt, event, locks, sound_mode):
+    # Picture-backed speakers still use the strict subject/voice validator above.
+    # For an explicit named line with no reference picture, check exact text
+    # instead of treating it as invented or allowing arbitrary quoted prose.
+    from banana_mv.direction_contract import _line_key
+    # Do not mistake an outgoing continuity note for newly commissioned speech.
+    event = re.split(r'(?m)^段尾接續[：:]', event, maxsplit=1)[0]
+    explicit = [] if sound_mode == 'ambient' else [
+        *(_EXPLICIT_DIALOGUE.findall(event)), *(_AUDIO_DIALOGUE.findall(event))]
+    fixed = [lock['line'] for lock in locks if _CJK.search(lock['line'])]
+    exact = {_line_key(line) for line in explicit if _CJK.search(line)} - {_line_key(line) for line in fixed}
+    heard = set()
+    for match in _DIALOGUE.finditer(prompt):
+        line = match[1]
+        if not _CJK.search(line):
+            continue
+        key = _line_key(line)
+        if key in exact:
+            heard.add(key)
+        elif not any(item in line for item in fixed):
+            raise ValueError('27B 產生未經指定的中文台詞；不允許自行新增或翻譯台詞。')
+    if exact - heard:
+        raise ValueError('27B 漏掉沒有參考圖的角色原稿台詞；請保留原句。')
 
 
 def _fingerprint(job, seg, originals, hashes, guide_hash):

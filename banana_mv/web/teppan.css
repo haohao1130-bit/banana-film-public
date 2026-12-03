@@ -349,6 +349,16 @@ a.btn.primary { color: var(--ink); }
 }
 
 .chat-activity { display: flex; align-items: center; gap: 8px; margin: 12px 6px 4px; color: var(--muted); font-size: .83rem; }
+.prep-activity { display:flex; flex-wrap:wrap; align-items:center; gap:7px 12px;
+  width:min(100%, 740px); margin:10px auto 4px; padding:8px 10px; border:1px solid var(--line);
+  border-radius:11px; background:var(--panel); color:var(--text); font-size:.85rem; }
+.prep-activity span { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; }
+.prep-activity .chip { min-height:36px; }
+.prep-activity[data-phase="active"] { border-color:#5a4529; }
+.storyboard [data-prep-state="active"] > summary { color:var(--gold); font-weight:650; }
+.storyboard [data-prep-state="ready"] > summary .prep-act-state { color:#a5d8a9; }
+.storyboard [data-prep-state="error"] > summary .prep-act-state { color:#ffb4a6; }
+.prep-act-state { white-space:nowrap; color:var(--muted); font-size:.77rem; }
 .chat-activity[data-waiting="true"] .typing { display: none; }
 @media (prefers-reduced-motion: reduce) { .chat-activity .typing i { animation: none; } }
 

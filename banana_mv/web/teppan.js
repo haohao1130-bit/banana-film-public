@@ -1348,7 +1348,8 @@ $('chat').addEventListener('scroll', () => {
 }, {passive: true});
 function renderChatActivity() {
   $('counter').dataset.drafting = String((directorThinking && directorStatus.phase !== 'offline') ||
-    storyboard?.state === 'writing');
+    storyboard?.state === 'writing' || importedPrepView()?.tone === 'active');
+  renderImportedPrepActivity();
   const row = $('chat-activity');
   const phase = directorStatus.phase;
   const labels = {connecting: '送出中', loading: '載入 27B', context: '整理上下文',
@@ -1895,6 +1896,54 @@ function showStoryboard(open) {
   $('open-storyboard').setAttribute('aria-expanded', String(open));
   if (open) { renderStoryboard(); renderReviewBadges('storyboard'); }
 }
+function importedPrepView() {
+  const plan = storyboard?.current;
+  if (job || !plan?.imported_script) return null;
+  const stage = storyboard.simulation;
+  const total = plan.windows.length;
+  if (!total || (!plan.preview_job_id && !storyboard.test_error)) return null;
+  const done = Math.min(total, stage?.prep?.completed ?? 0);
+  const latest = (stage?.acts ?? []).findLastIndex(act => Boolean(act?.prompt));
+  const current = stage?.prep?.current_act;
+  const act = Number.isInteger(current) && current >= 1 && current <= total ? current : null;
+  const tally = done + '/' + total;
+  if (stage?.status === 'simulation_ready') return {tone: 'ready', latest, act: null,
+    label: '六欄已備好 ' + tally + ' 段 · 尚未開拍'};
+  if (storyboard.test_error || ['error', 'interrupted', 'cancelled'].includes(stage?.status))
+    return {tone:'error', latest, act,
+      label:(act ? 'ACT ' + prepActNumber(act) + ' 備稿未完成' : '備稿未完成') + ' · 已備 ' + tally + ' 段'};
+  return {tone:'active', latest, act,
+    label:(act ? '蕉彌正在轉譯 ACT ' + prepActNumber(act) + ' 的 H3 六欄' : '蕉彌正在準備 27B 備稿') +
+      ' · 已備 ' + tally + ' 段 · 未開拍'};
+}
+function prepActNumber(i) { return String(i).padStart(2, '0'); }
+function renderImportedPrepActivity() {
+  const prep = importedPrepView();
+  const box = $('prep-activity'), text = $('prep-activity-text'), button = $('prep-view-act');
+  const chat = $('chat');
+  const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
+  box.hidden = !prep;
+  if (!prep) return;
+  box.dataset.phase = prep.tone;
+  if (text.textContent !== prep.label) text.textContent = prep.label;
+  const label = prep.latest >= 0 ? '看 ACT ' + prepActNumber(prep.latest + 1) + ' 六欄'
+    : prep.act ? '看 ACT ' + prepActNumber(prep.act) + ' 原稿' : '看分鏡';
+  if (button.textContent !== label) button.textContent = label;
+  if (nearBottom) chat.scrollTop = chat.scrollHeight;
+}
+$('prep-view-act').onclick = () => {
+  const prep = importedPrepView();
+  if (!prep) return;
+  storyboardShowVersion = null;
+  showStoryboard(true);
+  const index = prep.latest >= 0 ? prep.latest : (prep.act ?? 1) - 1;
+  const row = $('storyboard-content').querySelector('[data-act="' + index + '"]');
+  if (!row) return;
+  row.open = true;
+  const h3 = row.querySelector('[data-h3-preview]');
+  if (h3 && prep.latest >= 0) h3.open = true;
+  (h3 ?? row).scrollIntoView({block:'nearest'});
+};
 function renderStoryboard() {
   const button = $('open-storyboard');
   button.hidden = !directorEnabled;
@@ -1914,6 +1963,7 @@ function renderStoryboard() {
   storyboardKey = key;
   const pane = $('storyboard-content');
   const expanded = new Set([...pane.querySelectorAll('details[open]')].map(row => row.dataset.act));
+  const expandedH3 = new Set([...pane.querySelectorAll('[data-h3-preview][open]')].map(row => row.dataset.h3Preview));
   const previousDrafts = new Set([...pane.querySelectorAll('[data-draft-entry][open]')].map(row => row.dataset.draftEntry));
   pane.replaceChildren();
   if (archive.length) {
@@ -1954,8 +2004,9 @@ function renderStoryboard() {
   const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
   pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
   if (slots.length) pane.append(para(slots.join('、'), 'meta'));
+  const importedPrep = view === current ? importedPrepView() : null;
   if (view.imported_script && view === current && !job) {
-    if (previewBusy) pane.append(para((storyboardPrepMeter()?.label ?? '27B 備稿中') + '，還沒送 H3。', 'meta'));
+    if (previewBusy) pane.append(para(importedPrep?.label ?? '27B 備稿中，還沒送 H3。', 'meta'));
     else if (preview?.status === 'simulation_ready') pane.append(para('H3 六欄已備好，尚未開拍。', 'meta'));
     else if (preview?.error || storyboard?.test_error || ['error','cancelled','interrupted'].includes(preview?.status)) {
       pane.append(para(preview?.error || storyboard?.test_error || '備稿已中斷，原稿保留。'));
@@ -2001,7 +2052,17 @@ function renderStoryboard() {
     const label = 'ACT ' + String(i + 1).padStart(2, '0') + '｜' + time(window.start) + '–' + time(window.end);
     const row = el('details', {attrs: {'data-act': i}});
     row.open = open(i);
-    row.append(el('summary', {text: label + '｜' + (act?.title ?? view.beats?.[i] ?? '待寫')}));
+    const summary = el('summary', {text: label + '｜' + (act?.title ?? view.beats?.[i] ?? '待寫')});
+    const trial = simulation?.acts?.[i];
+    if (importedPrep) {
+      const state = trial?.prompt ? 'ready' : importedPrep.act === i + 1 ? importedPrep.tone : 'waiting';
+      const label = {ready:'六欄可看', active:'轉譯中', error:'未完成', waiting:'待備稿'}[state];
+      if (label) {
+        row.dataset.prepState = state;
+        summary.append(el('span', {text:' · ' + label, className:'prep-act-state'}));
+      }
+    }
+    row.append(summary);
     if (act) {
       const editable = !nativeMode && view === current && storyboard.state === 'ready' && !job;
       if (editable) row.append(btn('在聊天修改本段', () => focusStoryboard(i, null)));
@@ -2016,12 +2077,15 @@ function renderStoryboard() {
           field('開場', act.continuity.start), field('本段變更', act.continuity.changes),
           field('段尾交接', act.continuity.end)]));
       }
-      const trial = simulation?.acts?.[i];
       if (trial?.render && view.prompt_test) row.append(para('模擬出片' + (trial.render.previous_act ?
         '｜模擬承接 ACT ' + trial.render.previous_act + '；沒有實際末幀' : '｜沒有影片'), 'meta'));
       const prompt = trial?.prompt ?? (view.job_id === job?.id ? job?.segments?.[i]?.prompt : '');
-      if (prompt) row.append(el('details', {}, [el('summary', {text: 'H3 提示詞'}), para(prompt),
-        btn('複製提示詞', () => navigator.clipboard.writeText(prompt))]));
+      if (prompt) {
+        const detail = el('details', {attrs:{'data-h3-preview': i}}, [el('summary', {text: 'H3 六欄提示詞'}), para(prompt),
+          btn('複製提示詞', () => navigator.clipboard.writeText(prompt))]);
+        detail.open = expandedH3.has(String(i));
+        row.append(detail);
+      }
     }
     pane.append(row);
   });

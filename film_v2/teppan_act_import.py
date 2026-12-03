@@ -43,7 +43,7 @@ def _spoken(part):
     waiting = None
     locked = []
     # Inline source stage directions stay unchanged; only add exact speaker locks.
-    audio = re.compile(r'^\s*Audio\s*[：:]\s*\[\s*(S[1-8])\s*[｜|][^\]]*\]\s*「([^」]+)」', re.I | re.M)
+    audio = re.compile(r'^\s*Audio\s*[：:]\s*\[\s*((?:S[1-8]|NPC\d+))\s*[｜|][^\]]*\]\s*「([^」]+)」', re.I | re.M)
     for match in audio.finditer(part):
         entry = dict(role=match[1].upper(), line=match[2])
         if entry not in locked:
@@ -55,7 +55,7 @@ def _spoken(part):
         explicit = SPEAKER.match(line)
         if explicit:
             role = explicit[1].upper()
-        if direct := re.fullmatch(r'(S[1-8])[ \t]*[：:][ \t]*「([^」]+)」', line, re.I):
+        if direct := re.fullmatch(r'(S[1-8]|NPC\d+)[ \t]*(?:[（(][^）)\n]+[）)])?[ \t]*[：:][ \t]*「([^」]+)」', line, re.I):
             locked.append(dict(role=direct[1].upper(), line=direct[2]))
         elif role and SPOKEN.search(line):
             waiting = role

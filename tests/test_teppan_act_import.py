@@ -118,6 +118,24 @@ class ActImportTest(unittest.TestCase):
         prompt = 'detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\noverall_soundscape:\nQuiet.'
         self.assertIn('[Shot 2] At 00:03.000, B', pin_imported_cuts(prompt, commission))
 
+    def test_reference_free_dialogue_does_not_allow_new_words(self):
+        from film_v2.teppan_h3 import _validate_scripted_text_dialogue as validate
+        event = '鏡頭 2｜動作：NPC1（自然男童聲）：「你還好嗎？」｜運鏡：近景'
+        validate('<d>你還好嗎？</d>', event, [], 'dialogue')
+        with self.assertRaisesRegex(ValueError, '未經指定'):
+            validate('<d>你還好嗎？我來幫你。</d>', event, [], 'dialogue')
+        with self.assertRaisesRegex(ValueError, '漏掉'):
+            validate('', event, [], 'dialogue')
+        with self.assertRaisesRegex(ValueError, '未經指定'):
+            validate('<d>你還好嗎？</d>', event, [], 'ambient')
+
+    def test_plain_act_does_not_force_one_shot(self):
+        from film_v2 import teppan_h3
+        seg = {'director_plan':{'event':'當段劇情（原稿未指定鏡頭或切點，依動作與台詞安排分鏡）：\n人物推開門。'},'seconds':10}
+        prompt='detailed_description:\n[Shot 1] A door moves.\n[Shot 2] A woman reacts.\noverall_soundscape:\nSilence.'
+        with patch.object(teppan_h3, 'validate_h3_sections'), patch('banana_mv.film.validate_film_format'):
+            teppan_h3.validate_generated(prompt, {'request':{'sound_mode':'auto'}}, seg, [])
+
     def test_chain_validation_uses_writer_picture_namespace(self):
         seg = {'index': 1, 'director_plan': {'event': '鏡頭 1｜動作：他開口｜運鏡：近景｜切點：0秒\n指定對白：S1：「先吃兩串吧？」'}}
         job = {'request': {'mode': 'chain', 'sound_mode': 'dialogue'}, 'shared_setup': '<Picture 1>＝楊過＝S1'}
