@@ -225,6 +225,8 @@ function savePending() {
 }
 function showFeedback(message) {
   $('feedback').textContent = message || '';
+  const note = $('footage-feedback');
+  if (note) { note.textContent = message || ''; note.hidden = !message; }
 }
 
 /* ---------- 伺服器 ---------- */
@@ -859,7 +861,12 @@ function renderFootageFooter() {
   const action = rebuild ? btn('合成新版', combineQueuedTakes, true)
     : !selected ? btn('採用片段', () => perform('adopt', {attempt: readyAttempt}), true)
     : btn('合成整部片', () => perform('serve', {upscale: false}), true);
-  action.disabled = pending || !idle.has(job.status) || job.clip_upscale?.status === 'running';
+  const occupied = restartState.busy || hardwareQueueBusy;
+  action.disabled = occupied || pending || !idle.has(job.status) || job.clip_upscale?.status === 'running';
+  if (occupied) {
+    foot.replaceChildren(action, para('鐵板正在處理另一個工作，空下來就能合成。', 'meta'));
+    return;
+  }
   const order = job.kitchen?.dishes.flatMap(d => d.selected === undefined ? [] : d.attempts[d.selected].clips) ?? [];
   const source = rebuild && ['chain', 'chain5'].includes(job.request?.mode)
     ? order.findIndex(i => Object.hasOwn(job.pending_takes ?? {}, String(i))) : -1;
@@ -1043,16 +1050,7 @@ function buildMessages(footage, finalFilm) {
     });
     const dish = latestDish();
     if (job.status === 'kitchen_ready' && dish?.selected !== undefined && !job.kitchen?.serving) {
-      const preferUpscale = upscaleAvailable && $('upscale').checked;
-      const hasPending = (job.kitchen.dishes ?? []).every(d => d.selected !== undefined)
-        && Object.keys(job.pending_takes ?? {}).length > 0;
-      const original = btn(hasPending ? '合成新版' : '合成成片',
-        hasPending ? combineQueuedTakes : () => perform('serve', {upscale: false}), !preferUpscale || hasPending);
-      const raised = upscaleAvailable && !hasPending ? btn('合成並升丹 2K', () => perform('serve', {upscale: true}), preferUpscale) : null;
-      finalFilm.push(bubble('bot', [
-        para(hasPending ? '有新選的片段，合成新版會一併換上，不重拍。' : '片段已採用，可以合成整部影片。'),
-        el('div', {className: 'actions'}, preferUpscale ? [raised, original] : [original, raised])
-      ]));
+      finalFilm.push(bubble('bot', [para('片段已採用。底部只合成原尺寸，需要 2K 可在成片完成後再升頻。')]));
     }
     if (job.kitchen?.serving && !job.video) {
       if (working) finalFilm.push(bubble('bot', [
@@ -1074,9 +1072,7 @@ function buildMessages(footage, finalFilm) {
       const idleNow = idle.has(job.status) && job.clip_upscale?.status !== 'running';
       const redo = [];
       if (swapped) {
-        const serve = btn('合成新版', combineQueuedTakes, true);
-        serve.disabled = !idleNow;
-        redo.push(para(`換了 ${swapped} 段新版，只合成整部影片，不重拍。`, 'meta'), el('div', {className: 'actions footage-inline-primary'}, [serve]));
+        redo.push(para('已選新版，請用底部按鈕合成。舊片仍可下載。','meta'));
       } else if (!upscale && upscaleAvailable && job.status === 'done') {
         const whole = btn('整部升丹 2K', () => act('mv/upscale', {}));
         whole.disabled = !idleNow;
@@ -2856,7 +2852,7 @@ function renderDirectorMeter() {
     ? directorStatus.seconds + 's' : '';
 }
 
-let hardwareLoading = false;
+let hardwareLoading = false, hardwareQueueBusy = false;
 async function refreshHardware() {
   if (!directorEnabled || hardwareLoading || document.hidden) return;
   const meter = $('hardware-meter');
@@ -2872,6 +2868,11 @@ async function refreshHardware() {
   } catch { /* Show unavailable values below. */ }
   finally { hardwareLoading = false; }
   const gpu = reading?.gpu, queue = reading?.queue;
+  const nextBusy = Boolean(queue?.running || queue?.pending);
+  if (hardwareQueueBusy !== nextBusy) {
+    hardwareQueueBusy = nextBusy;
+    renderFootageFooter();
+  }
   $('hardware-vram').textContent = gpu
     ? `VRAM ${(gpu.used_mib / 1024).toFixed(1)}/${(gpu.total_mib / 1024).toFixed(1)} GiB` : 'VRAM —';
   $('hardware-heat').textContent = gpu?.temperature_c == null ? '鐵板 —' : `鐵板 ${gpu.temperature_c}°C`;
@@ -2900,7 +2901,9 @@ async function checkRestart() {
     if (status && (!directorThinking || !['idle', 'ready', 'error'].includes(status.phase))) {
       directorStatus = status;
     }
+    const lockChanged = restartState.busy !== Boolean(health.busy);
     restartState = {available: Boolean(health.restart_available), busy: Boolean(health.busy)};
+    if (lockChanged) renderFootageFooter();
     if (health.instance) {
       // 丹爐換了一個新的執行個體（重啟過）：這支手機記得的桌不自動打開，預設新開一桌。
       const known = localStorage.getItem(instanceKey);
