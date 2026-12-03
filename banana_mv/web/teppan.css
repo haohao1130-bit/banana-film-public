@@ -258,8 +258,6 @@ a.btn.primary { color: var(--ink); }
 .composer-row { overflow-x: visible; }
 .composer-row .spacer { min-width: 0; }
 #open-shared { white-space: nowrap; }
-.legacy-settings { margin-top: 10px; }
-.legacy-settings summary { cursor: pointer; min-height: 44px; display: list-item; padding-block: 10px; color: var(--muted); }
 
 
 @media (max-width: 540px) {

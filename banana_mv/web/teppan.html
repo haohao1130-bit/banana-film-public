@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v10">
-  <script defer src="teppan.js?v=teppan-settings-v10"></script>
+  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v11">
+  <script defer src="teppan.js?v=teppan-settings-v11"></script>
 </head>
 <body>
   <div class="app">
@@ -221,7 +221,7 @@
         <button type="button" class="chip" data-quick="整理大綱">📋 整理大綱</button>
       </div>
     <p id="profile" class="muted"></p>
-    <p id="settings-locked" class="muted" hidden>開桌後比例、接續方式、解析度、步數、聲音、Thinking 與補圖方式固定；每道秒數和上菜升頻隨時可改。</p>
+    <p id="settings-locked" class="muted" hidden>開桌後比例、接續方式、解析度、步數、聲音與補圖方式固定；每道秒數和上菜升頻隨時可改。</p>
     <h3>每道菜秒數</h3>
     <div class="pills" role="radiogroup" aria-label="每道菜秒數" data-target="seconds">
       <button type="button" data-value="auto">自動估片長</button>
@@ -265,11 +265,6 @@
       <label class="check initial"><input type="checkbox" id="cast-fitting"> 沒圖的新角色：開炒前先拍定裝照（每人約 1 分鐘）</label>
       <label class="check"><input type="checkbox" id="upscale" checked> 上菜後升頻至 2K</label>
     </div>
-    <details class="legacy-settings">
-      <summary>進階：舊版 9B 改寫</summary>
-      <label class="check initial"><input type="checkbox" id="thinking" checked> 9B 思考模式（16K）</label>
-      <p class="muted">只在走舊版 9B 提示詞改寫時生效。蕉彌 27B 導演和手動全咒不受影響。</p>
-    </details>
     <label class="field initial">專案名稱（選填）<input id="name" maxlength="120" placeholder="不填就讓蕉彌取名"></label>
     <input type="hidden" id="seconds" value="auto">
     <input type="hidden" id="aspect" value="9:16">
@@ -341,7 +336,7 @@ BGM：溫柔鋼琴。</pre>
 
     <h3>5. 小撇步</h3>
     <ul>
-      <li>參數建議：末五幀、8 步、關掉 9B Thinking（開了容易自己加戲、換衣服）。</li>
+      <li>參數建議：末五幀、8 步。</li>
       <li>半透明幽靈這類角色，用「從影片抓一格」比定裝照準。</li>
       <li>右上「↻ 重啟丹爐」重啟後會新開一桌，舊的桌從「繼續之前的桌」打開。</li>
     </ul>
