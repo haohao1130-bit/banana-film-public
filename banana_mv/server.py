@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import threading
@@ -355,6 +356,84 @@ def export_finished_video(job,source,*,refined_version=None,upscaled_version=Non
         job['output_video']=str(target)
         job.pop('export_error',None)
     return target
+
+
+def trash_kitchen_project(job_id):
+    """Move an idle project and its managed exports aside; don't touch shared assets."""
+    folder = job_dir(job_id).resolve()
+    if folder.parent != RUNS.resolve() or folder.name != job_id:
+        raise ValueError('專案位置無效。')
+    if not GPU_LOCK.acquire(blocking=False):
+        raise ValueError('鐵板忙碌中，請等目前工作完成再刪除。')
+    try:
+        job = read_state(job_id)
+        if not job.get('kitchen') or job.get('prompt_test') or job['status'] not in (
+                'kitchen_ready', 'done', 'error', 'cancelled', 'interrupted'):
+            raise ValueError('只能刪除已停止的鐵板燒專案。')
+        token = job_id + '-' + uuid.uuid4().hex
+        trash = RUNS.resolve().parent / '_teppan_trash' / token
+        trash.mkdir(parents=True)
+        exported = Path(os.environ.get('BANANA_FINISHED_VIDEOS') or backend.DATA/'videos').resolve()
+        pattern = re.compile(r'_' + re.escape(job_id) + r'(?:_v\d+)?(?:_\d+p)?(?:_(?:face_refine_)?v\d+)?\.mp4$', re.I)
+        exports = [path for path in exported.glob('*.mp4') if path.is_file() and not path.is_symlink()
+                   and pattern.search(path.name)]
+        export_bin = exported / '_teppan_trash' / token
+        moved = []
+        try:
+            (trash/'receipt.json').write_text(json.dumps({'id': job_id, 'exports': [p.name for p in exports]},
+                                                        ensure_ascii=False), encoding='utf-8')
+            if exports:
+                export_bin.mkdir(parents=True)
+            for source in exports:
+                target = export_bin / source.name
+                source.rename(target)
+                moved.append((source, target))
+            folder.rename(trash/'project')
+        except OSError:
+            for source, target in reversed(moved):
+                target.rename(source)
+            raise
+        return {'id': job_id, 'trash_token': token}
+    finally:
+        GPU_LOCK.release()
+
+
+def restore_kitchen_project(token):
+    if not isinstance(token, str) or not re.fullmatch(r'[a-f0-9]{12}-[a-f0-9]{32}', token):
+        raise ValueError('無效的垃圾桶編號。')
+    if not GPU_LOCK.acquire(blocking=False):
+        raise ValueError('鐵板忙碌中，請稍後再復原。')
+    try:
+        job_id = token.split('-')[0]
+        folder = job_dir(job_id)
+        trash = RUNS.resolve().parent / '_teppan_trash' / token
+        receipt = json.loads((trash/'receipt.json').read_text(encoding='utf-8'))
+        exported = Path(os.environ.get('BANANA_FINISHED_VIDEOS') or backend.DATA/'videos').resolve()
+        export_bin = exported / '_teppan_trash' / token
+        if folder.exists() or receipt['id'] != job_id or not (trash/'project').is_dir():
+            raise ValueError('原專案位置已被占用，或垃圾桶裡的專案不完整。')
+        pairs = []
+        for name in receipt['exports']:
+            if not isinstance(name, str) or Path(name).name != name or not re.search(
+                    r'_' + re.escape(job_id) + r'(?:_[a-z0-9_]+)?\.mp4$', name, re.I):
+                raise ValueError('垃圾桶的成片位置無效。')
+            source, target = export_bin/name, exported/name
+            if not source.is_file() or target.exists():
+                raise ValueError('其中一份成片遺失或檔名重複，未覆蓋任何影片。')
+            pairs.append((source, target))
+        moved = []
+        try:
+            for source, target in pairs:
+                source.rename(target)
+                moved.append((source, target))
+            (trash/'project').rename(folder)
+        except OSError:
+            for source, target in reversed(moved):
+                target.rename(source)
+            raise
+        return {'id':job_id}
+    finally:
+        GPU_LOCK.release()
 
 
 def finished_copy(job,version=None):
@@ -927,10 +1006,27 @@ class Handler(WebHandler):
                 from banana_mv import nv_upscale
                 body=self.body_json()
                 return self.send_json(nv_upscale.start_clip(sys.modules[__name__],body['id'],body.get('index'),body.get('take')),202)
+            if path=='/api/film/kitchen/trash':
+                from banana_mv.room_switch import same_origin_control
+                if not same_origin_control(self.headers, 'teppan-editor'):
+                    return self.send_json({'error':'請從鐵板燒頁面操作。'},403)
+                return self.send_json(trash_kitchen_project(self.body_json()['id']))
+            if path=='/api/film/kitchen/restore-trash':
+                from banana_mv.room_switch import same_origin_control
+                if not same_origin_control(self.headers, 'teppan-editor'):
+                    return self.send_json({'error':'請從鐵板燒頁面操作。'},403)
+                return self.send_json(restore_kitchen_project(self.body_json()['trash_token']))
+            if path=='/api/mv/retake-prompt':
+                from banana_mv.room_switch import same_origin_control
+                if not same_origin_control(self.headers, 'teppan-editor'):
+                    return self.send_json({'error':'請從鐵板燒頁面操作。'},403)
+                from banana_mv.takes import prepare_clip_prompt
+                body=self.body_json()
+                return self.send_json(prepare_clip_prompt(body['id'],body.get('index'),body.get('storyboard'),body.get('base','original')))
             if path=='/api/mv/retake':
                 from banana_mv.takes import retake
                 body=self.body_json()
-                return self.send_json(retake(body['id'],body.get('indices'),body.get('instructions'),body.get('prompts'),body.get('bases')))
+                return self.send_json(retake(body['id'],body.get('indices'),body.get('instructions'),body.get('prompts'),body.get('bases'),body.get('storyboards')))
             if path=='/api/mv/condense':
                 from banana_mv.takes import condense
                 body=self.body_json()

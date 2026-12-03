@@ -6,6 +6,7 @@ import random
 import re
 import shutil
 import threading
+import tempfile
 import time
 import urllib.parse
 import uuid
@@ -204,7 +205,70 @@ def repair_prompt(cfg,job,seg,prompt,note,originals,tail,dest,prefix=""):
         require_native=job['request'].get('h3_validation_version')==1)
 
 
-def retake(job_id,indices,instructions=None,prompts=None,bases=None):
+def clip_storyboard(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 12000:
+        raise ValueError('請填入這一段的中文分鏡（最多 12000 字）。')
+    text = text.strip()
+    if not re.search(r'[\u3400-\u9fff]', text) or re.match(r'(?i)subject_definitions\s*:', text):
+        raise ValueError('請貼中文逐鏡分鏡；英文 H3 提示詞請用進階欄位。')
+    if len(re.findall(r'(?m)^\s*【\s*\d+:\d+\s*[-–—~～]\s*\d+:\d+[^】]*】', text)) > 1:
+        raise ValueError('一次只能重配一段，請勿貼整片菜單。')
+    return text
+
+
+def prepare_clip_prompt(job_id, index, storyboard, take_id='original'):
+    """Recompile one authored scene without modifying job state or dispatching H3."""
+    storyboard = clip_storyboard(storyboard)
+    if type(index) is not int:
+        raise ValueError('請選擇要補拍的片段。')
+    if not app.GPU_LOCK.acquire(blocking=False):
+        raise ValueError('鐵板忙碌中，請等目前工作結束再配詞。')
+    try:
+        from banana_mv import film
+        from banana_mv.film_continuity import motion_prefix, opening_render_frames, opens_with_cut, previous_clip_index
+        from banana_mv.film_manual import protect_chain5_opening, protect_render_tail
+        job = app.read_state(job_id)
+        if not job.get('kitchen') or job.get('prompt_test') or job['request'].get('production') != 'film':
+            raise ValueError('請選擇已拍過的鐵板燒片段。')
+        cfg = app.backend.project_config(job['request'])
+        require_idle(job, cfg)
+        seg = copy.deepcopy(segment(job, index))
+        if seg.get('status') != 'done':
+            raise ValueError('這段還沒有可補拍的毛片。')
+        take_source(job, index, take_id)
+        directory = app.job_dir(job_id)
+        originals = [app.backend.safe_child(directory, rel) for rel in job['sources']['images']]
+        originals = film.segment_originals(job, seg, originals)
+        if not all(path.is_file() for path in originals):
+            raise ValueError('原片段的參考圖已遺失。')
+        cut = opens_with_cut(job, seg)
+        deferred = job['request'].get('mode') == 'chain' and previous_clip_index(seg) is not None and not cut
+        seg.setdefault('director_plan', {})['event'] = storyboard
+        seg['authored_clip_commission'] = True
+        if cut:
+            seg['opening_transition'] = 'cut'
+        seg.pop('physical_continuity', None)
+        with tempfile.TemporaryDirectory(prefix='banana-clip-prompt-') as tmp:
+            if job['request'].get('teppan_h3_27b'):
+                from film_v2 import teppan_h3
+                try:
+                    teppan_h3.agent.ensure_bonsai_warm()
+                    prompt = film.write_prompt(cfg,job,seg,originals,dest=tmp,
+                                               model_writer=teppan_h3.rewrite_bonsai,deferred_tail=deferred)
+                finally:
+                    teppan_h3._unload_verified()
+            else:
+                prompt = film.write_prompt(cfg,job,seg,originals,dest=tmp,deferred_tail=deferred)
+        prefix = motion_prefix(job, seg)
+        if prefix:
+            prompt = protect_chain5_opening(prompt)
+        prompt = protect_render_tail(prompt, seg['frames'], opening_render_frames(job, seg), prefix)
+        return {'index':index,'base':take_id,'prompt':prompt}
+    finally:
+        app.GPU_LOCK.release()
+
+
+def retake(job_id,indices,instructions=None,prompts=None,bases=None,storyboards=None):
     if not isinstance(indices,list) or not indices:raise ValueError('請勾選至少一顆需要回爐的丹藥。')
     if not app.GPU_LOCK.acquire(blocking=False):raise ValueError('已有 MV 工作執行中，請先等它完成。')
     try:
@@ -217,6 +281,10 @@ def retake(job_id,indices,instructions=None,prompts=None,bases=None):
         if prompts is not None and not native:
             raise ValueError('完整攝影咒覆寫僅供短片製作使用。')
         direct=corrections(indices,prompts,30000) if native else {}
+        source_stories = corrections(indices, storyboards, 12000)
+        if any(i not in direct for i in source_stories):
+            raise ValueError('中文分鏡必須與審閱過的單段 H3 提示詞同時提交。')
+        source_stories = {i: clip_storyboard(text) for i, text in source_stories.items()}
         if any(i in notes for i in direct):
             raise ValueError('同一段不能同時使用 AI 修改意見與完整攝影咒覆寫。')
         if bases is not None and (not native or not isinstance(bases,dict)
@@ -262,6 +330,7 @@ def retake(job_id,indices,instructions=None,prompts=None,bases=None):
             take_source(job,i,take['base_take'])
             if i in notes:take['correction']=notes[i]
             if i in direct:take['prompt_override']=direct[i]
+            if i in source_stories:take['storyboard']=source_stories[i]
             seg['takes'].append(take);batch.append((i,take))
         job.update(status='retaking',resumed=time.time(),retake={'indices':indices,'status':'running','completed':0,
                    'takes':{str(i):t['id'] for i,t in batch}})

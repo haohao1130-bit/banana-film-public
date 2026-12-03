@@ -527,3 +527,11 @@ body { background: var(--bg); }
 }
 
 .whole-retake:not([open]) > :not(summary) { display: none; }
+
+.clip-editor .board-edit { font-size: .9rem; line-height: 1.5; }
+.clip-advanced { border-top: 1px solid var(--line); padding-top: 8px; }
+.clip-advanced textarea { margin-top: 6px; }
+
+.history-entry { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 6px; }
+.history-trash { min-height: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); cursor: pointer; }
+.history-trash:hover { color: #ffabab; border-color: #a45454; }

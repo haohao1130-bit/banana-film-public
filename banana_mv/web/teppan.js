@@ -10,6 +10,9 @@ let tableId = null;
 let storedTables = {};
 let projectRows = [];
 let historyLoadError = '';
+let historyTrash = null;
+const historyTrashKey = 'banana_teppan_history_trash_v1';
+try { historyTrash = JSON.parse(localStorage.getItem(historyTrashKey) || 'null'); } catch { /* no local trash */ }
 let storyboard = null, storyboardFocus = null, storyboardAuto = null, storyboardLoading = false, storyboardAutoMode = 'shoot';
 let storyboardKey = '', storyboardShowVersion = null, storyboardAt = null;
 try { storedTables = JSON.parse(localStorage.getItem(tablesKey) || '{}'); } catch { /* Empty history */ }
@@ -29,23 +32,82 @@ function updateHistoryControls() {
   $('history-new').disabled = Boolean(blocked);
   for (const item of $('history-list').querySelectorAll('.history-row'))
     item.disabled = Boolean(blocked) || item.getAttribute('aria-current') === 'true';
+  for (const item of $('history-list').querySelectorAll('.history-trash, .history-restore'))
+    item.disabled = Boolean(blocked);
 }
 
+function rememberHistoryTrash(entry) {
+  historyTrash = entry;
+  if (entry) localStorage.setItem(historyTrashKey, JSON.stringify(entry));
+  else localStorage.removeItem(historyTrashKey);
+}
+async function trashHistory(row) {
+  if (historyBlocked()) return;
+  const title = row.title || '未命名對話';
+  const contents = row.jobId ? '這會把專案、毛片與已匯出的成片移到垃圾桶。' : '這會把這筆草稿移到垃圾桶。';
+  if (!window.confirm('刪除「' + title + '」？\n\n' + contents)) return;
+  pending = true;
+  updateHistoryControls();
+  try {
+    const tableKeys = Object.keys(storedTables).filter(id =>
+      (row.jobId && storedTables[id]?.jobId === row.jobId) || row.id === 'table:' + id);
+    const tables = Object.fromEntries(tableKeys.map(id => [id, storedTables[id]]));
+    const result = row.jobId ? await post('film/kitchen/trash', {id: row.jobId}, '移到垃圾桶') : {};
+    rememberHistoryTrash({token: result.trash_token ?? '', title, tables});
+    for (const id of tableKeys) delete storedTables[id];
+    localStorage.setItem(tablesKey, JSON.stringify(storedTables));
+    if (row.active) resetTableView();
+    projectRows = projectRows.filter(item => item.id !== row.jobId);
+    historyLoadError = '';
+  } catch (error) {
+    historyLoadError = error.message;
+  } finally {
+    pending = false;
+    renderProjectOptions();
+    render();
+  }
+}
+async function restoreHistoryTrash() {
+  const entry = historyTrash;
+  if (!entry || historyBlocked()) return;
+  pending = true;
+  updateHistoryControls();
+  try {
+    if (entry.token) await post('film/kitchen/restore-trash', {trash_token: entry.token}, '復原專案');
+    Object.assign(storedTables, entry.tables);
+    localStorage.setItem(tablesKey, JSON.stringify(storedTables));
+    rememberHistoryTrash(null);
+    await projects();
+  } catch (error) {
+    historyLoadError = error.message;
+  } finally {
+    pending = false;
+    renderProjectOptions();
+    render();
+  }
+}
 function renderProjectOptions() {
   const list = $('history-list');
   const tables = Object.values(storedTables).filter(table => table?.id).sort((a,b) => b.updated - a.updated);
   const linked = new Set(tables.map(table => table.jobId).filter(Boolean));
-  const rows = tables.map(table => ({id: 'table:' + table.id, title: table.title, draft: !table.jobId,
+  const rows = tables.map(table => ({id: 'table:' + table.id, title: table.title, jobId: table.jobId, draft: !table.jobId,
     active: table.id === tableId || (!tableId && table.jobId && table.jobId === job?.id)}));
   for (const row of projectRows) {
-    if (!linked.has(row.id)) rows.push({id: row.id, title: row.title, active: job?.id === row.id});
+    if (!linked.has(row.id)) rows.push({id: row.id, jobId: row.id, title: row.title, active: job?.id === row.id});
   }
   list.replaceChildren(...(rows.length ? rows.map(row => {
     const button = el('button', {text: (row.title || '未命名對話') + (row.active ? ' · 目前' : row.draft ? ' · 草稿' : ''),
       className: 'history-row', attrs: {type: 'button', 'aria-current': String(Boolean(row.active))},
       onClick: () => switchHistory(row.id)});
-    return el('div', {attrs: {role: 'listitem'}}, [button]);
+    const trash = el('button', {text: '🗑', className: 'history-trash', attrs: {type: 'button',
+      title: '移到垃圾桶', 'aria-label': '刪除 ' + (row.title || '未命名對話')},
+      onClick: () => trashHistory(row)});
+    return el('div', {className: 'history-entry', attrs: {role: 'listitem'}}, [button, trash]);
   }) : [el('div', {attrs: {role: 'listitem'}}, [para(historyLoadError ? '無法載入舊桌。' : '還沒有其他對話。', 'muted')])]));
+  if (historyTrash) list.append(el('div', {attrs: {role: 'listitem'}}, [
+    el('button', {text: '復原剛刪除的專案', className: 'btn history-restore', attrs: {type: 'button', title: historyTrash.title},
+      onClick: restoreHistoryTrash})
+  ]));
   updateHistoryControls();
 }
 
@@ -183,9 +245,10 @@ async function api(path, options, stage = '連線到一鍵短片') {
   return result;
 }
 function post(action, data, stage = '送出操作') {
-  return api('api/' + action, {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
-  }, stage);
+  const headers = {'Content-Type': 'application/json'};
+  if (['film/kitchen/trash', 'film/kitchen/restore-trash', 'mv/retake-prompt'].includes(action))
+    headers['X-Banana-Control'] = 'teppan-editor';
+  return api('api/' + action, {method: 'POST', headers, body: JSON.stringify(data)}, stage);
 }
 
 /* ---------- 參考圖 ---------- */
@@ -624,6 +687,7 @@ function shownTake(clip) {
   return ready.find(take => take.id === auditionTakes.get(auditionKey(clip)))
     ?? ready.find(take => take.id === pendingTakeId(clip));
 }
+const clipRewriteDrafts = new Map();
 function clipEditor(clip, i, clips, allowContinue = false) {
   const take = shownTake(clip);
   const original = take?.prompt ?? clip.prompt ?? '';
@@ -633,17 +697,78 @@ function clipEditor(clip, i, clips, allowContinue = false) {
     placeholder: '哪裡沒熟？例如：小狸不要出現、S5 要看著麻糬', 'aria-label': `片段 ${i + 1} 的修改意見`}});
   const index = clip.index;
   const bases = take ? {bases: {[index]: take.id}} : {};
-  const box = el('div', {className: 'clip-editor'}, [prompt, note]);
-  const actions = el('div', {className: 'actions'}, [
-    btn('依意見補拍', () => {
+  const base = take?.id ?? selectedTakeId(clip);
+  const key = auditionKey(clip) + ':' + base;
+  const source = take?.storyboard ?? clip.director_plan?.event ?? '';
+  const chinese = /[\u3400-\u9fff]/u.test(source) && !/^\s*subject_definitions\s*:/i.test(source) ? source : '';
+  if (!clipRewriteDrafts.has(key)) clipRewriteDrafts.set(key, {text: chinese, prompt: '', busy: false, error: ''});
+  const draft = clipRewriteDrafts.get(key);
+  const board = el('textarea', {className: 'board-edit', attrs: {rows: '8', maxlength: '12000',
+    'aria-label': '片段 ' + (i + 1) + ' 的中文分鏡', placeholder: '貼上或寫出這一段的逐鏡分鏡…'}});
+  board.value = draft.text;
+  board.disabled = draft.busy;
+  const status = el('p', {className: 'meta', attrs: {role: 'status'}});
+  const preview = el('details', {}, [el('summary', {text: '查看這次配好的 H3 提示詞'}), el('pre', {text: draft.prompt})]);
+  const submit = btn('補拍第 ' + (i + 1) + ' 段', () => {
+    if (!draft.prompt || draft.busy || pending) return;
+    act('mv/retake', {indices: [index], bases: {[index]: base}, prompts: {[index]: draft.prompt},
+      storyboards: {[index]: draft.text.trim()}});
+  }, true);
+  const prepare = btn(draft.busy ? '蕉彌重配中…' : '請蕉彌重配提示詞', async () => {
+    if (!board.value.trim() || pending || restoring || draft.busy || !idle.has(job.status)) return;
+    const project = job.id;
+    const storyboard = board.value.trim();
+    draft.text = board.value;
+    draft.prompt = '';
+    draft.error = '';
+    draft.busy = true;
+    prepare.textContent = '蕉彌重配中…';
+    board.disabled = true;
+    refresh();
+    try {
+      const result = await post('mv/retake-prompt', {id: project, index, base, storyboard}, '重配此段提示詞');
+      if (result.index !== index || result.base !== base || !result.prompt?.trim()) throw Error('收到的提示詞不是這一段。');
+      draft.prompt = result.prompt;
+    } catch (error) {
+      draft.error = error.message;
+    } finally {
+      draft.busy = false;
+      if (job?.id === project) { chatSignature = ''; render(); }
+    }
+  });
+  function refresh() {
+    prepare.disabled = !board.value.trim() || draft.busy || pending || !idle.has(job.status);
+    submit.hidden = !draft.prompt;
+    submit.disabled = draft.busy || pending || !idle.has(job.status);
+    status.textContent = draft.error || (draft.busy ? '只重配這段，尚未開拍。' : draft.prompt
+      ? '提示詞已配好，確認後再補拍。' : '只改這一段；重配提示詞不會開拍。');
+    preview.hidden = !draft.prompt;
+  }
+  board.addEventListener('input', () => {
+    draft.text = board.value;
+    draft.prompt = '';
+    draft.error = '';
+    refresh();
+  });
+  refresh();
+  const actions = el('div', {className: 'actions'}, [prepare, submit]);
+
+  const advancedActions = el('div', {className: 'actions'}, [
+    btn('依意見直接補拍', () => {
       if (!note.value.trim()) return showFeedback('先寫一句哪裡要改，蕉彌才知道怎麼重寫。');
       act('mv/retake', {indices: [index], instructions: {[index]: note.value.trim()}, ...bases});
     }),
-    btn('送出這段補拍', () => {
+    btn('用這份 H3 提示詞補拍', () => {
       const edited = prompt.value.trim();
       act('mv/retake', edited && edited !== original.trim()
         ? {indices: [index], prompts: {[index]: edited}, ...bases} : {indices: [index], ...bases});
     })
+  ]);
+  const advanced = el('details', {className: 'clip-advanced'}, [
+    el('summary', {text: '進階：直接改 H3 提示詞'}), prompt, note, advancedActions
+  ]);
+  const box = el('div', {className: 'clip-editor'}, [
+    el('label', {text: '這一段的中文分鏡'}), board, status, actions, preview, advanced
   ]);
   const position = clips.indexOf(clip);
   if (allowContinue && position < clips.length - 1 && job.status !== 'done') {
