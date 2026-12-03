@@ -1050,7 +1050,7 @@ function buildMessages(footage, finalFilm) {
     });
     const dish = latestDish();
     if (job.status === 'kitchen_ready' && dish?.selected !== undefined && !job.kitchen?.serving) {
-      finalFilm.push(bubble('bot', [para('片段已採用。底部只合成原尺寸，需要 2K 可在成片完成後再升頻。')]));
+      finalFilm.push(bubble('bot', [para('片段已採用。請到「毛片」合成原尺寸成片。'), btn('回毛片合成', () => showFootage(true))]));
     }
     if (job.kitchen?.serving && !job.video) {
       if (working) finalFilm.push(bubble('bot', [
@@ -1072,7 +1072,7 @@ function buildMessages(footage, finalFilm) {
       const idleNow = idle.has(job.status) && job.clip_upscale?.status !== 'running';
       const redo = [];
       if (swapped) {
-        redo.push(para('已選新版，請用底部按鈕合成。舊片仍可下載。','meta'));
+        redo.push(para('已選新版，請到「毛片」合成。舊片仍可下載。','meta'));
       } else if (!upscale && upscaleAvailable && job.status === 'done') {
         const whole = btn('整部升丹 2K', () => act('mv/upscale', {}));
         whole.disabled = !idleNow;
@@ -1080,7 +1080,7 @@ function buildMessages(footage, finalFilm) {
       }
       finalFilm.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
-        para('哪段不滿意？按「補拍這段」；可先試看，再選版本合成；也可以單段下載或升 2K 拿去剪。', 'meta'),
+        el('div', {className: 'actions'}, [btn('回毛片補拍', () => showFootage(true))]),
         ...redo], 'wide final'));
       if (['assembling', 'upscaling_1080p'].includes(job.status)) {
         nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
@@ -1153,7 +1153,7 @@ function latestProductionReply() {
   }
   if (job.status === 'done' && job.video) {
     return bubble('bot', [para('成片已合成。'),
-      btn('看成片', () => { showFootage(true); $('final-film').scrollIntoView({block: 'start'}); })], 'production-reply');
+      btn('看成片', () => showFinalFilm(true))], 'production-reply');
   }
   return null;
 }
@@ -1276,7 +1276,7 @@ function renderChat() {
   if (signature === chatSignature) return;
   const chat = $('chat');
   const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
-  const playing = [...$('footage-content').querySelectorAll('video')].some(video => !video.paused);
+  const playing = [...document.querySelectorAll('#footage-content video, #final-film video')].some(video => !video.paused);
   if (playing && !idle.has(status ?? 'kitchen_ready')) return;   // 正在看毛片時不打斷，下一輪再更新
   chatSignature = signature;
   const arrival = JSON.stringify([tableId, directorTurns.length, directorTurns.at(-1)?.content,
@@ -1292,8 +1292,8 @@ function renderChat() {
   $('messages').replaceChildren(...buildMessages(previews, finalFilm));
   for (const row of $('messages').querySelectorAll('details[data-studio-detail]'))
     row.open = expanded.has(row.dataset.studioDetail);
-  $('final-film').replaceChildren(...finalFilm);
-  $('final-film').hidden = finalFilm.length === 0;
+  $('final-film-content').replaceChildren(...finalFilm);
+  if (!finalFilm.length) showFinalFilm(false);
   $('open-final-film').hidden = finalFilm.length === 0;
   $('open-final-film').textContent = job?.video ? '最終影片' : job?.kitchen?.serving ? '成片進度' : '上菜合成';
   const openRetakes = new Set([...$('footage-clips').querySelectorAll('details[open][data-clip-retake]')].map(d => d.dataset.clipRetake));
@@ -1741,7 +1741,7 @@ function renderReviewBadges(mark = '') {
   }
 }
 function showStoryboard(open) {
-  if (open) showFootage(false);
+  if (open) { showFootage(false); showFinalFilm(false); }
   $('storyboard').hidden = !open;
   $('open-storyboard').setAttribute('aria-expanded', String(open));
   if (open) { renderStoryboard(); renderReviewBadges('storyboard'); }
@@ -2059,17 +2059,21 @@ async function cookStoryboard(version = storyboard?.current?.version) {
   }
 }
 function showFootage(open) {
-  if (open) showStoryboard(false);
+  if (open) { showStoryboard(false); showFinalFilm(false); }
   $('footage').hidden = !open;
   $('open-footage').setAttribute('aria-expanded', String(open));
   if (open) renderReviewBadges('footage');
   if (!open) $('footage-content').querySelectorAll('video').forEach(video => video.pause());
 }
 $('open-footage').onclick = () => showFootage($('footage').hidden);
-$('open-final-film').onclick = () => {
-  showFootage(true);
-  $('final-film').scrollIntoView({block: 'start'});
-};
+function showFinalFilm(open) {
+  if (open) { showStoryboard(false); showFootage(false); }
+  $('final-film').hidden = !open;
+  $('open-final-film').setAttribute('aria-expanded', String(open));
+  if (!open) $('final-film-content').querySelectorAll('video').forEach(video => video.pause());
+}
+$('open-final-film').onclick = () => showFinalFilm($('final-film').hidden);
+$('close-final-film').onclick = () => showFinalFilm(false);
 $('close-footage').onclick = () => showFootage(false);
 $('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
 $('close-storyboard').onclick = () => showStoryboard(false);
@@ -2696,6 +2700,7 @@ function resetTableView() {
   storyboard = storyboardFocus = storyboardAuto = storyboardShowVersion = null;
   showStoryboard(false);
   showFootage(false);
+  showFinalFilm(false);
   localStorage.removeItem(activeTableKey);
   directorTurns = [];
   storyboardAt = null;

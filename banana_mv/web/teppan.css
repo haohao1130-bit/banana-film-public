@@ -502,8 +502,8 @@ body { background: var(--bg); }
 
 
 /* Footage is a separate scroll area; next action stays available on mobile. */
-#footage:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
-#footage-content { flex: 1 1 auto; overflow: auto; min-height: 0; }
+:is(#footage, #final-film):not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
+:is(#footage-content, #final-film-content) { flex: 1 1 auto; overflow: auto; min-height: 0; }
 #footage-next { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
 #footage-next p, .take-picker p { margin: 0; }
 #footage-next button, .clip-retake > summary, .take-picker button { min-height: 44px; }
@@ -521,8 +521,8 @@ body { background: var(--bg); }
 .whole-retake > summary::before { content: "▸"; margin-right: .4em; }
 .whole-retake[open] > summary::before { content: "▾"; }
 @media (max-width: 540px) {
-  .app:has(#footage:not([hidden])) > :is(.tray, .composer) { display: none; }
-  #footage:not([hidden]) { width: 100%; }
+  .app:has(:is(#footage, #final-film):not([hidden])) > :is(.tray, .composer) { display: none; }
+  :is(#footage, #final-film):not([hidden]) { width: 100%; }
   #footage:has(#footage-next:not([hidden])) .footage-inline-primary { display: none; }
 }
 
