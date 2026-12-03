@@ -1,6 +1,7 @@
 // 蕉彌鐵板燒：對話式點單。對話紀錄由專案狀態重建，所以重新整理或換手機都能往回捲。
 const $ = id => document.getElementById(id);
 let directorEnabled = false;
+let directorKnown = false;
 let directorTurns = [];
 const tablesKey = 'banana_teppan_tables_v1';
 const activeTableKey = 'banana_teppan_active_table_v1';
@@ -1108,7 +1109,8 @@ function render() {
 
   const orderable = nativeMode ? !job && canOrder() : canChat() || (canOrder() && !(pendingOrder && !pendingOrder.hung));
   $('menu').disabled = !orderable;
-  $('cook').disabled = !orderable;
+  $('cook').disabled = !orderable || (!directorKnown && !nativeMode);
+  $('cook').setAttribute('aria-label', nativeMode ? '檢查提示詞' : '送出訊息');
   $('menu').placeholder = !job ? '跟蕉彌說你想拍什麼…輸入 @ 選圖'
     : status === 'done' ? '這桌已上菜，按右上「新開一桌」再點'
     : !canOrder() ? '蕉彌忙著，等這道炒完…'
@@ -1839,6 +1841,26 @@ function discussingCue(message) {
   if (/^(?:請|幫我|請幫我|麻煩(?:幫我)?)\s*(?:寫|整理|規劃|出|給我|做|調整|改)/.test(cue)) return false;
   return /(?:[?？]$|(?:你覺得|你怎麼看|(?:想|要)知道|想問|我在想|有什麼(?:想法|建議)|是要.{0,16}還是|會不會|行不行|可以嗎|起來嗎|好不好|適合嗎|能接嗎|會怎樣)[^。！!]{0,24}[。]?$)/.test(cue);
 }
+function wantsShortOutline(message) {
+  const cue = commandProse(message);
+  if (/(?:不要|先別|不用|先不用|先不必)\s*(?:看|寫|給|出|列|整理)(?:任何|完整|全片|故事)?(?:大綱|故事方向)/.test(cue) ||
+      /(?:先聊|只聊|只討論|先講講)/.test(cue)) return false;
+  return /(?:先|只|想|給我|讓我|我要|幫我|請).{0,12}(?:看|寫|給|出|列|整理|做|說).{0,9}(?:大綱|故事方向)|(?:大綱|故事方向).{0,10}(?:先看|給我看|我看看)/.test(cue);
+}
+function editsShortOutline(message, turns) {
+  const cue = commandProse(message);
+  if (wantsPlainChat(message) || wantsPreview(message) || shootingIntent(message) ||
+      /[？?]|怎麼|覺得|^(?:開拍|開炒|生成)|(?:直接|開始)(?:拍|生成)|分鏡|提示詞/.test(cue)) return false;
+  const previous = turns.findLast(t => t.role === 'assistant');
+  return Boolean(previous && !previous.studioDraft && /^開場：/m.test(previous.content) &&
+    /^收尾：/m.test(previous.content) && /(?:改一下|改成|換成|拿掉|保留|留著|不要有|結尾.{0,12}(?:改|換|留))/.test(cue));
+}
+function wantsPlainChat(message) {
+  return /(?:先聊|只聊|只想聊|只討論|先講講|聊一下|聊聊|先說說|聊就好|講講.{0,14}就好)/.test(commandProse(message));
+}
+function casualStoryIdea(message) {
+  return /(?:我在想|我想到|我有個|我想做個|我想做一個|我想做一支|我想做一部|有個點子|有個怪點子|如果有|如果一間|如果一個|搞個|來個)/.test(commandProse(message));
+}
 function continuationCue(message) {
   const cue = commandProse(message).trim().replace(/^(?:蕉彌|蕉猿)\s*[，、：:,]?\s*/, '');
   return /^(?:(?:幫我|請|我要|我們|那就|那我們)\s*)?(?:續拍|接拍|接著拍|接下來(?:這段)?[要來想]?拍|(?:延續|接續|接著|接)(?:剛才|剛剛|上一段|上段|前一段)|(?:從|沿用)(?:上一段|上段|剛才|剛剛)(?:的)?(?:接|尾幀|結尾|動作)|照(?:上一段|剛才|剛剛)的(?:尾巴|結尾|末幀)接|第[二三四五六七八九十2-9]段|下一段(?:[，、：:,\s]|(?:要|來|想)?拍|換|接著|改成))/.test(cue) ||
@@ -1950,14 +1972,21 @@ async function directorOrder(message) {
   if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
     return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
   }
-  const discussOnly = discussingCue(message);
-  const scopedTarget = !discussOnly ? scopedStoryboardEdit(message) : null;
+  const outlineOnly = wantsShortOutline(message) || (!job && !storyboard && editsShortOutline(message, directorTurns));
+  const discussOnly = !outlineOnly && (wantsPlainChat(message) || discussingCue(message));
+  const outlinePeek = outlineOnly && message.length <= 3500;
+  const quickChat = !outlineOnly && message.length <= 3500 &&
+    !/(?:素材庫|曲庫|圖庫|找圖|LoRA|提示圖|@(?:圖片|图片|image)|^共同設定)/i.test(message) &&
+    !localSlots.some(Boolean) && !job &&
+    (discussOnly || (!storyboard && !pendingOrder && !wantsPreview(message) && !shootingIntent(message) && casualStoryIdea(message)));
+  const textOnly = outlinePeek || quickChat;
+  const scopedTarget = !discussOnly && !outlineOnly ? scopedStoryboardEdit(message) : null;
   if (scopedTarget?.ambiguous && (!storyboardFocus || /\bACT[ \t]*[0-9]|第[ \t]*[0-9]+[ \t]*鏡/i.test(message)))
     return showFeedback('請一次指定一段或一鏡，原稿不動。');
   const previewOnly = !discussOnly && wantsPreview(message);
-  const intent = !discussOnly ? shootingIntent(message) : '';
+  const intent = !discussOnly && !outlineOnly ? shootingIntent(message) : '';
   const actionText = message.trim().replace(/^(?:蕉彌[，、：:,\s]+)?(?:來吧|好啊|好|可以|那就)[，、：:。!！\s]*/u, '');
-  const target = !discussOnly && !intent ? (scopedTarget && !scopedTarget.ambiguous ? scopedTarget : storyboardFocus) : null;
+  const target = !discussOnly && !outlineOnly && !intent ? (scopedTarget && !scopedTarget.ambiguous ? scopedTarget : storyboardFocus) : null;
   const shootCommand = /^(?:(?:(?:用)?這版\s*)?(?:(?:直接)?(?:開炒|開拍|生成)|開始生成)(?:[\s，、：:,。！!]+(?:開拍|開炒|直接生成))*|這版可以拍|(?:就)?照這版拍)(?:吧|了|啦)?[。！!]?$/u;
   if (target && !shootCommand.test(actionText)) {
     if (storyboard?.state !== 'ready' || job || storyboardSettingsChanged())
@@ -1978,7 +2007,7 @@ async function directorOrder(message) {
   }
   const direct = shootCommand.test(actionText) ? null : actionText.match(/^(?:直接生成|直接開炒|直接開拍)[：:\s]+([\s\S]+)$/)
     ?? message.match(/^([\s\S]+?)[\r\n]+(?:直接生成|直接開炒|直接開拍)[。！!]?$/);
-  const holdRender = previewOnly || /(?:不要|先不|暫不|別|不必)\s*(?:開炒|開拍|直接生成|開始生成|渲染)/.test(commandProse(message));
+  const holdRender = outlineOnly || textOnly || previewOnly || /(?:不要|先不|暫不|別|不必)\s*(?:開炒|開拍|直接生成|開始生成|渲染)/.test(commandProse(message));
   if (!discussOnly && !holdRender && (direct || shootCommand.test(actionText))) {
     if (direct && !job && canOrder()) return handoffDraft(direct[1].trim(), dishSeconds(), true);
     if (storyboard) {
@@ -2006,15 +2035,15 @@ async function directorOrder(message) {
   }
 
   if (storyboard?.state === 'writing' && !job) return showFeedback('這版分鏡正在寫，等蕉彌寫完再下新的 CUE。');
-  if (storyboard?.current?.prompt_test && !job && !discussOnly)
+  if (storyboard?.current?.prompt_test && !job && !discussOnly && !outlineOnly)
     return showFeedback('這桌是試寫。用「試寫：新 CUE」可以再跑；正式拍攝請新開一桌。');
-  const continuation = !discussOnly &&
+  const continuation = !discussOnly && !outlineOnly && !textOnly &&
     ((direct ? shootingIntent(direct[1].trim()) : intent) === 'continue' || (previewOnly && continuationCue(message)));
   const base = continuation ? continuationBase() : null;
   if (continuation && !base) return showFeedback('找不到這桌已完成的上一段毛片，沒有開始續拍。');
   if (intent === 'retake' && job && (nextAction() !== 'repeat' || !canOrder()))
     return showFeedback('這版已採用或正在拍。要往後接就說「延續上一段」，原片不動。');
-  if (!job && !discussOnly) applyChatBindings(message);
+  if (!job && !discussOnly && !outlineOnly && !textOnly) applyChatBindings(message);
   const past = base && latestDish().attempts[base.take];
   const lastShot = base ? job.segments[base.clips.at(-1)] : null;
   const sceneTail = lastShot?.director_plan?.ending ?? lastShot?.director_plan?.event ?? lastShot?.brief ?? '';
@@ -2038,7 +2067,7 @@ async function directorOrder(message) {
   render();
   let draft;
   try {
-    if (!job) await uploadSlots(showFeedback);
+    if (!job && !textOnly) await uploadSlots(showFeedback);
     userTurn.studioImages = imageReferences().map(({slot, src}) => {
       const asset = !job && localSlots[slot - 1]?.id;
       return {slot, src: asset ? 'api/film/kitchen/asset?id=' + encodeURIComponent(asset) : src};
@@ -2057,7 +2086,7 @@ async function directorOrder(message) {
         aspect: job?.request?.aspect ?? $('aspect').value,
         seconds: settingsAtSend.seconds,
         shooting: settingsAtSend,
-        turn_mode: discussOnly ? 'discussion' : previewOnly ? 'preview' : 'auto',
+        turn_mode: outlinePeek ? 'outline' : quickChat ? 'quick_chat' : (outlineOnly || discussOnly) ? 'discussion' : previewOnly ? 'preview' : 'auto',
         image_slots: job ? (job.request?.image_slots ?? []) : localSlots.map(item => item?.id || null),
         slots_summary: imageReferences().map(ref => {
           const item = !job ? localSlots[ref.slot - 1] : null;
@@ -2071,7 +2100,7 @@ async function directorOrder(message) {
     const block = reply.match(/^```draft\s*\r?\n([\s\S]*?)^\s*```\s*$/im);
     const parsedDraft = keep ? message : (block?.[1]?.trim() || '');
     checkedShooting = result.draft_status === 'draft' ? result.shooting : null;
-    const serverWithheld = discussOnly || ['chat', 'clarify'].includes(result.draft_status);
+    const serverWithheld = outlineOnly || textOnly || discussOnly || ['chat', 'clarify'].includes(result.draft_status);
     const claimedDelivery = !serverWithheld && !parsedDraft && (
       /(?:直接出完整稿|(?:完整|最終)分鏡稿[^`\n]{0,40}|已產生的稿|這版分鏡|改好了|改成\s*\d+\s*秒了)[：:！!。]?/m.test(reply)
       || /^【(?:規格|共同設定|\d+:\d+)/m.test(reply)
@@ -2205,6 +2234,7 @@ $('menu-form').onsubmit = event => {
   if (nativeMode) return submitNative('validate');
   if (looksLikeNative(menu)) return showFeedback('看起來是 H3 全咒。請切到「手動全咒」再檢查或開拍。');
   if (job && canOrder() && CAST_COMMAND.test(menu)) return castOrder(menu);
+  if (!directorKnown) return showFeedback('蕉彌還在連線，這句先留在輸入框。');
   if (directorEnabled) return directorOrder(menu);
   placeOrder(menu);
 };
@@ -2514,7 +2544,10 @@ async function checkRestart() {
   if (restarting) return;
   try {
     const health = await readHealth();
+    const wasKnown = directorKnown;
     directorEnabled = health.teppan_chat === true;
+    directorKnown = true;
+    if (!wasKnown) render();
     void refreshStoryboard();
     void refreshHardware();
     const status = health.teppan_status;

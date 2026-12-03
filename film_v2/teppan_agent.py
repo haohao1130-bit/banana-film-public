@@ -609,6 +609,16 @@ def kitchen_chat(body, progress=lambda phase: None):
         except ValueError as error:
             return {'reply': str(error), 'draft_status': 'clarify', 'shooting': None,
                     'trace': [], 'diagnostics': {'setting_conflict': True}}
+    mode = body.get('turn_mode')
+    if mode in ('outline', 'quick_chat') and len(current[-1]['content']) <= 3500:
+        from film_v2.teppan_quick import quick_reply
+        progress('loading')
+        ensure_bonsai_warm()
+        progress('thinking')
+        return quick_reply(current, mode, _json_request, shared=str(body.get('shared', '')),
+                           summary=str(body.get('summary', '')), draft=str(body.get('draft', '')),
+                           seconds=shot['seconds'] if shot else 'auto',
+                           image_labels=str(body.get('slots_summary', '')))
     setup = json.dumps({
         **context,
         '共同設定': str(body.get('shared', '')),
