@@ -550,3 +550,8 @@ body { background: var(--bg); }
     background: var(--panel-2); color: var(--text); border-color: var(--line);
   }
 }
+
+.storyboard-archive { padding: 0 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.storyboard-archive h3 { margin: 0 0 8px; font-size: .9rem; }
+.storyboard-archive details { scroll-margin-top: 12px; }
+.storyboard-archive pre { white-space: pre-wrap; overflow-wrap: anywhere; }
