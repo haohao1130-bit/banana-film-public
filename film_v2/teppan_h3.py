@@ -141,6 +141,34 @@ def pin_imported_cuts(prompt, commission):
     return prompt[:body.start(1)] + block + prompt[body.end(1):]
 
 
+def pin_imported_dialogue(prompt, locks):
+    from banana_mv.direction_contract import _line_key, _definition_rows
+    if not locks or not (body := _H3_SHOT_BODY.search(prompt)):
+        return prompt
+    refs = _definition_rows(prompt.split('summary:', 1)[0])
+    binding = {}
+    for lock in locks:
+        key = _line_key(lock['line'])
+        matches = [n for n,row in refs.items() if set(re.findall(r'<Picture \d+>', row)) == {lock['reference']}]
+        if len(matches) == 1 and lock.get('role'):
+            binding.setdefault(key, set()).add((matches[0], lock['role'], lock['line']))
+    block, chunks, cursor = body[1], [], 0
+    for m in _DIALOGUE.finditer(block):
+        local = re.sub(r'^\s*\[[^\]\n]+\]\s*', '', m[1]).strip()
+        mapped = binding.get(_line_key(local), ())
+        if len(mapped) != 1:
+            continue
+        subject, role, line = next(iter(mapped))
+        lead = block[cursor:m.start()]
+        lead = re.sub(r'<Subject \d+>\s*\(S\d+\)\s*(?:says?|asks?|whispers?)?\s*[,：:]?\s*$', '', lead, flags=re.I)
+        chunks.append(lead.rstrip(' ,:，：'))
+        chunks.append(f'\n<Subject {subject}> ({role}) says, <d>[Chinese] {line}</d>')
+        cursor = m.end()
+    if not chunks:
+        return prompt
+    return prompt[:body.start(1)] + ''.join(chunks) + block[cursor:] + prompt[body.end(1):]
+
+
 def validate_generated(prompt, job, seg, locks=None):
     """Fail on incomplete or misbound prompts; preserve exact authored speech."""
     from banana_mv import film

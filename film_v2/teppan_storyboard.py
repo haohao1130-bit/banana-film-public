@@ -647,6 +647,8 @@ def build_request(plan):
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
                    teppan_h3_27b=True)
+    if plan.get('imported_script'):
+        request['teppan_exact_act_times'] = True
     if drama.enabled(plan):
         request['teppan_drama_card'] = drama.VERSION
         request['teppan_stage_anchor'] = drama.anchor(plan.get('stage_anchor'))

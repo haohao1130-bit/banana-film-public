@@ -393,7 +393,8 @@ def validate_plan(raw,req,image_count):
         exact_ten=bool(req.get('ten_second_delivery_v2')) and req['segment_seconds']==10 and req.get('segment_policy')=='capped'
         authored_clip=req.get('authored_clip_commissions',False)
         short_kitchen = bool(req.get('kitchen_mode')) and seconds == 5
-        if exact_ten or authored_clip or short_kitchen:
+        exact_act = req.get('kitchen_mode') and req.get('teppan_h3_27b') and req.get('teppan_exact_act_times')
+        if exact_ten or authored_clip or short_kitchen or exact_act:
             # The 10S selector means exact DELIVERY length (240 frames at
             # 24fps), not the shorter native 5+17*k rendering grid.
             if (exact_ten and not authored_clip and not req.get('python_clip_windows')
@@ -834,6 +835,9 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             if model_writer and req.get('teppan_h3_27b'):
                 from film_v2.teppan_h3 import pin_imported_cuts
                 normalized = pin_imported_cuts(normalized, brief)
+                if req.get('teppan_exact_act_times'):
+                    from film_v2.teppan_h3 import pin_imported_dialogue
+                    normalized = pin_imported_dialogue(normalized, locks)
             prompt = validate_film_format(
                 normalized,seg['seconds'],req['sound_mode'],
                 shot_headings_only=bool(model_writer and req.get('teppan_h3_27b')))
