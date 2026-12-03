@@ -14,11 +14,13 @@ let opened=false, selector, scrolled=false;
 const prompt = {scrollIntoView(){scrolled=true;}};
 const row = {querySelector(){return prompt;}};
 $('storyboard-content').querySelector = value => {selector=value;return row;};
-const ctx = vm.createContext({$, job:null, storyboardShowVersion:'old',
-  storyboard:{current:{imported_script:true, preview_job_id:'preview', windows:Array(18).fill({})},
+let resumed;
+const ctx = vm.createContext({$, job:null, pending:false, storyboardShowVersion:'old',
+  storyboard:{current:{imported_script:true, version:'plan1', preview_job_id:'preview', windows:Array(18).fill({})},
     simulation:{status:'preparing_h3', prep:{current_act:4, completed:3},
       acts:[{prompt:'one'}, {prompt:'two'}, {prompt:'three'}, {}]}},
-  showStoryboard(open){opened=open;}
+  showStoryboard(open){opened=open;},
+  storyboardAction(action, body){resumed=[action,body.version];}
 });
 vm.runInContext(code,ctx);
 ctx.renderImportedPrepActivity();
@@ -35,6 +37,9 @@ assert.equal($('prep-view-act').textContent,'看分鏡');
 Object.assign(ctx.storyboard.simulation, {status:'error',prep:{current_act:4,completed:3}});
 ctx.renderImportedPrepActivity();
 assert.match($('prep-activity-text').textContent, /ACT 04 備稿未完成/);
+assert.equal($('prep-resume').textContent, '從 ACT 04 繼續備稿');
+$('prep-resume').onclick();
+assert.deepEqual(resumed,['preview_h3','plan1']);
 Object.assign(ctx.storyboard.simulation, {status:'simulation_ready', prep:{completed:18}});
 ctx.renderImportedPrepActivity();
 assert.match($('prep-activity-text').textContent, /18\/18.*尚未開拍/);

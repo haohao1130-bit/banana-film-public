@@ -474,17 +474,21 @@ def _start_simulation_locked(root, table, data, preview=False):
     key = 'preview_job_id' if preview else 'test_job_id'
     if not plan.get('imported_script' if preview else 'prompt_test') or data['state'] != 'ready' or plan.get('job_id'):
         raise ValueError('只有完整未拍的分鏡才能備稿。')
-    if plan.get(key):
-        from banana_mv import server as app
-        try:
-            job = app.read_state(plan[key])
-        except (OSError, ValueError):
-            job = None
-        if job and (job.get('status') == 'simulation_ready' or app.GPU_LOCK.locked()):
-            return
+    from banana_mv import server as app
     try:
-        job = film.start(build_request(plan), prompt_test=True)
-        plan[key] = job['id']
+        if plan.get(key):
+            prior = app.read_state(plan[key])
+            if (not prior.get('prompt_test') or prior['request'].get('storyboard_version') != plan['version']):
+                raise ValueError('備稿版號不符，不會改動原有提示詞。')
+            if prior.get('status') == 'simulation_ready':
+                return
+            if app.GPU_LOCK.locked() and prior.get('status') in (
+                    'planning_story', 'preparing_h3', 'running', 'simulating_render'):
+                return
+            film.resume_prompt_test(plan[key], plan['version'])
+        else:
+            job = film.start(build_request(plan), prompt_test=True)
+            plan[key] = job['id']
         data.pop('test_error', None)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         data['test_error'] = str(error)

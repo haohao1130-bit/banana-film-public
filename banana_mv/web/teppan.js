@@ -1922,8 +1922,12 @@ function renderImportedPrepActivity() {
   const box = $('prep-activity'), text = $('prep-activity-text'), button = $('prep-view-act');
   const chat = $('chat');
   const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
+  const resume = $('prep-resume');
   box.hidden = !prep;
+  resume.hidden = prep?.tone !== 'error';
+  resume.disabled = pending;
   if (!prep) return;
+  if (!resume.hidden) resume.textContent = resumePrepLabel(storyboard.simulation, storyboard.current.windows.length);
   box.dataset.phase = prep.tone;
   if (text.textContent !== prep.label) text.textContent = prep.label;
   const label = prep.latest >= 0 ? '看 ACT ' + prepActNumber(prep.latest + 1) + ' 六欄'
@@ -1931,6 +1935,15 @@ function renderImportedPrepActivity() {
   if (button.textContent !== label) button.textContent = label;
   if (nearBottom) chat.scrollTop = chat.scrollHeight;
 }
+function resumePrepLabel(stage, total) {
+  const next = Number(stage?.prep?.completed ?? 0) + 1;
+  return stage?.prep?.completed > 0 && next <= total ? '從 ACT ' + prepActNumber(next) + ' 繼續備稿' : '繼續備稿';
+}
+$('prep-resume').onclick = () => {
+  const plan = storyboard?.current;
+  if (importedPrepView()?.tone !== 'error' || !plan || job || pending) return;
+  void storyboardAction('preview_h3', {version:plan.version});
+};
 $('prep-view-act').onclick = () => {
   const prep = importedPrepView();
   if (!prep) return;
@@ -2010,7 +2023,7 @@ function renderStoryboard() {
     else if (preview?.status === 'simulation_ready') pane.append(para('H3 六欄已備好，尚未開拍。', 'meta'));
     else if (preview?.error || storyboard?.test_error || ['error','cancelled','interrupted'].includes(preview?.status)) {
       pane.append(para(preview?.error || storyboard?.test_error || '備稿已中斷，原稿保留。'));
-      pane.append(btn('重試備稿', () => storyboardAction('preview_h3', {version:view.version})));
+      pane.append(btn(resumePrepLabel(preview, view.windows.length), () => storyboardAction('preview_h3', {version:view.version}), true));
     } else pane.append(para('等蕉彌自動備稿，不會開拍。', 'meta'));
   }
   if (view.prompt_test) {
@@ -2025,7 +2038,7 @@ function renderStoryboard() {
     if (simulation?.error || storyboard?.test_error) pane.append(para(simulation?.error || storyboard.test_error));
     if (!nativeMode && view === current && storyboard.state === 'ready' &&
         (!simulation || ['error','cancelled','interrupted'].includes(simulation.status))) {
-      pane.append(btn('重試模擬備稿', () => storyboardAction('simulate', {version: view.version})));
+      pane.append(btn(resumePrepLabel(simulation, view.windows.length), () => storyboardAction('simulate', {version: view.version}), true));
     }
   }
   if (view.outline) {

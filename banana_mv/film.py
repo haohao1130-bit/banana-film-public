@@ -1347,6 +1347,37 @@ def _write_error_log(job, error):
         logging.getLogger(__name__).warning('無法寫入短片錯誤日誌', exc_info=True)
 
 
+def resume_prompt_test(job_id, storyboard_version):
+    """Resume only a draft-only session, in its original checkpoint directory."""
+    if not app.GPU_LOCK.acquire(blocking=False):
+        raise ValueError('蕉彌正在忙別的工作，已備好的提示詞還在。')
+    try:
+        job = app.read_state(job_id)
+        req = job['request']
+        if (not job.get('prompt_test') or not req.get('teppan_h3_27b') or
+                req.get('storyboard_version') != storyboard_version):
+            raise ValueError('備稿版號不符，不會改動原有提示詞。')
+        if job['status'] not in ('error', 'cancelled', 'interrupted', 'planning_story',
+                                 'preparing_h3', 'running', 'simulating_render'):
+            raise ValueError('這版沒有可繼續的備稿。')
+        work = app.job_dir(job_id)
+        originals = [app.backend.safe_child(work, ref) for ref in job['sources']['images']]
+        if len(originals) != len(job['images_comfy']) or not all(ref.is_file() for ref in originals):
+            raise ValueError('原備稿的角色圖已遺失，不能用其他圖替換續寫。')
+        cfg = app.backend.project_config(req)
+        job.update(status='preparing_h3', resume_prompt_checkpoint=True, resumed=time.time())
+        job.pop('error', None)
+        job.pop('error_stage', None)
+        app.CANCEL.discard(job_id)
+        app.write_state(job)
+        # This entry must never call inputs(), upload refs, or queue Comfy work.
+        threading.Thread(target=worker, args=(job, cfg, originals), daemon=True).start()
+        return job
+    except Exception:
+        app.GPU_LOCK.release()
+        raise
+
+
 def simulate_production(job, cfg, originals):
     from film_v2 import teppan_h3
     from banana_mv.film_continuity import previous_clip_index, opens_with_cut

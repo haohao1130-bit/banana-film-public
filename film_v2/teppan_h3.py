@@ -331,11 +331,44 @@ def prepare_all(job, cfg, originals, write_prompt):
     work = app.job_dir(job['id'])
     job['status'] = 'preparing_h3'
     job['h3_prep'] = {'writer': WRITER_ID, 'completed': 0, 'total': len(segments)}
-    app.write_state(job)
+    def checkpoint(seg, fingerprint):
+        index = seg['index']
+        prompt_file = work / f'{index:02d}_prompt_v1.txt'
+        receipt_file = work / f'{index:02d}_prompt_27b.json'
+        if not prompt_file.is_file() or not receipt_file.is_file() or seg.get('refresh_prompt'):
+            return None
+        try:
+            receipt = json.loads(receipt_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(receipt, dict) or receipt.get('fingerprint') != fingerprint:
+            return None
+        prompt = prompt_file.read_text(encoding='utf-8')
+        try:
+            validate_generated(prompt, job, seg)
+        except ValueError as error:
+            raise ValueError('已保存的 27B H3 稿件驗證失敗；保留原檔不自動覆蓋：' + str(error)) from error
+        return prompt
+
     success = False
     try:
-        agent.ensure_bonsai_warm()
-        for seg in segments:
+        offset = 0
+        if job.get('prompt_test') and job.pop('resume_prompt_checkpoint', False):
+            for seg in segments:
+                check()
+                job['h3_prep']['current_act'] = seg['index'] + 1
+                fingerprint = _fingerprint(job, seg, originals, hashes, guide_hash)
+                prompt = checkpoint(seg, fingerprint)
+                if prompt is None:
+                    seg.pop('prompt', None)
+                    break
+                seg['prompt'] = prompt
+                offset += 1
+                job['h3_prep']['completed'] = offset
+        app.write_state(job)
+        if offset < len(segments):
+            agent.ensure_bonsai_warm()
+        for seg in segments[offset:]:
             check()
             index = seg['index']
             if job.get('prompt_test'):
@@ -344,21 +377,8 @@ def prepare_all(job, cfg, originals, write_prompt):
             prompt_file = work / f'{index:02d}_prompt_v1.txt'
             receipt_file = work / f'{index:02d}_prompt_27b.json'
             fingerprint = _fingerprint(job, seg, originals, hashes, guide_hash)
-            cached = False
-            if prompt_file.is_file() and receipt_file.is_file() and not seg.get('refresh_prompt'):
-                try:
-                    receipt = json.loads(receipt_file.read_text(encoding='utf-8'))
-                except (OSError, ValueError, KeyError, TypeError):
-                    receipt = {}
-                if receipt.get('fingerprint') == fingerprint:
-                    prompt = prompt_file.read_text(encoding='utf-8')
-                    try:
-                        validate_generated(prompt, job, seg)
-                    except ValueError as error:
-                        raise ValueError('已保存的 27B H3 稿件驗證失敗；保留原檔不自動覆蓋：'
-                                         + str(error)) from error
-                    cached = True
-            if not cached:
+            prompt = checkpoint(seg, fingerprint)
+            if prompt is None:
                 if seg.get('status') == 'done':
                     raise ValueError('完成片段的 27B 稿件版本不符，禁止直接覆寫成品。')
                 deferred = (job['request']['mode'] == 'chain'
