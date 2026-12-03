@@ -45,10 +45,10 @@ def status(root, table):
                 data['state'] = 'interrupted'
             elif previous:
                 return dict(previous, state='writing', error='')
-        if data and data['current'].get('test_job_id'):
+        if data and (data['current'].get('test_job_id') or data['current'].get('preview_job_id')):
             from banana_mv import server as app
             try:
-                job = app.read_state(data['current']['test_job_id'])
+                job = app.read_state(data['current'].get('test_job_id') or data['current']['preview_job_id'])
                 if not job.get('prompt_test') or job['request'].get('storyboard_version') != data['current']['version']:
                     raise ValueError('模擬稿件版本不符。')
                 state = job['status']
@@ -464,22 +464,23 @@ def _run(root, table, data, gpu_lock, outline_only):
                 _start_simulation_locked(root, table, data)
 
 
-def _start_simulation_locked(root, table, data):
+def _start_simulation_locked(root, table, data, preview=False):
     from banana_mv import film
     plan = data['current']
-    if not plan.get('prompt_test') or data['state'] != 'ready' or plan.get('job_id'):
-        raise ValueError('只有完整的試寫分鏡才能啟動模擬。')
-    if plan.get('test_job_id'):
+    key = 'preview_job_id' if preview else 'test_job_id'
+    if not plan.get('imported_script' if preview else 'prompt_test') or data['state'] != 'ready' or plan.get('job_id'):
+        raise ValueError('只有完整未拍的分鏡才能備稿。')
+    if plan.get(key):
         from banana_mv import server as app
         try:
-            job = app.read_state(plan['test_job_id'])
+            job = app.read_state(plan[key])
         except (OSError, ValueError):
             job = None
         if job and (job.get('status') == 'simulation_ready' or app.GPU_LOCK.locked()):
             return
     try:
         job = film.start(build_request(plan), prompt_test=True)
-        plan['test_job_id'] = job['id']
+        plan[key] = job['id']
         data.pop('test_error', None)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         data['test_error'] = str(error)
@@ -495,6 +496,57 @@ def begin(root, body, gpu_lock):
             raise ValueError('正在寫這桌的分鏡。')
         if existing and existing['state'] == 'writing' and existing.get('previous'):
             existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
+        if action == 'import_script':
+            from film_v2.teppan_act_import import ACT, parse
+            from film_v2.teppan_specs import cap_for_width
+            raw = body.get('story')
+            settings = dict(body['settings'])
+            if not isinstance(raw, str) or not raw.strip() or len(raw) > 30000:
+                raise ValueError('ACT 原稿最多 30000 字。')
+            settings.pop('prompt', None)
+            settings.pop('kitchen_menu', None)
+            cap = cap_for_width(settings['aspect'], settings['width'])
+            settings['segment_seconds'] = cap
+            settings['kitchen_shared_setup'] = str(settings.get('kitchen_shared_setup', '')).strip()
+            first = ACT.search(raw)
+            append = first and int(first[1]) != 1
+            current = existing['current'] if existing else None
+            if current and current.get('job_id'):
+                raise ValueError('這桌已開拍；請在新桌匯入完整 ACT 原稿。')
+            if append and (not current or not current.get('imported_script') or existing['state'] != 'ready'):
+                raise ValueError('這桌還沒有前一段；請先匯入 ACT01，或一次貼上完整稿。')
+            if append and any(settings.get(k) != current['settings'].get(k)
+                              for k in ('aspect','width','sampling_steps','image_slots','mode','sound_mode','kitchen_shared_setup')):
+                raise ValueError('續匯入前請保持同一桌的拍攝設定與角色圖。')
+            if first and not append:
+                intro = raw[:first.start()].strip()
+                if re.match(r'^【(?:共同設定|共用設定)】', intro):
+                    settings['kitchen_shared_setup'] = '\n\n'.join(dict.fromkeys(
+                        x for x in [settings['kitchen_shared_setup'], intro] if x))
+            source = re.sub(r'\n[ \t]*`{3}\s*$', '', raw.strip())
+            prior = current['windows'] if append else []
+            windows, acts = parse(source, cap, prior)
+            windows = prior + windows
+            acts = (current['acts'] if append else []) + acts
+            settings['max_seconds'] = windows[-1]['end']
+            settings['composer_seconds'] = str(body.get('composer_seconds', 'auto'))
+            story = current['story'] + '\n\n' + raw.strip() if append else raw.strip()
+            if len(story) > 30000:
+                raise ValueError('合併後的 ACT 原稿超過 30000 字。')
+            history = list(existing['history']) + [current] if existing else []
+            plan = dict(version=uuid.uuid4().hex, story=story, outline='', acts=acts, windows=windows,
+                        imported_script=True, prompt_test=False, settings=settings)
+            data = dict(state='ready', current=plan, history=history[-12:])
+            build_request(plan)
+            _write(root, table, data)
+            if body.get('preview') is True:
+                _start_simulation_locked(root, table, data, preview=True)
+            return status(root, table)
+        if action == 'preview_h3':
+            if not existing or body.get('version') != existing['current']['version']:
+                raise ValueError('請切回目前版本再備稿。')
+            _start_simulation_locked(root, table, existing, preview=True)
+            return status(root, table)
         if action == 'simulate':
             if not existing or body.get('version') != existing['current']['version']:
                 raise ValueError('請打開目前的試寫分鏡。')
@@ -581,7 +633,10 @@ def build_request(plan):
     for i, (window, act) in enumerate(zip(plan['windows'], plan['acts'])):
         lines = [f"【{clock(window['start'])} - {clock(window['end'])}】 — {act['title']}"]
         for number, shot in enumerate(act['shots'], 1):
-            lines.append(f"鏡頭 {number}｜動作：{shot['action']}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
+            action = ' '.join(shot['action'].splitlines())
+            lines.append(f"鏡頭 {number}｜動作：{action}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
+            for spoken in shot.get('spoken', []):
+                lines.append(f"指定對白：{spoken['role']}：「{spoken['line']}」")
         if hints and plan['settings'].get('sound_mode') != 'ambient':
             # The user's named action is the authority; the model may paraphrase
             # or omit the actor name inside a prose camera direction.

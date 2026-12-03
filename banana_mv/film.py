@@ -831,6 +831,9 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 normalized, early_voice_fixes = fix_speaker_tags(normalized, locks, pin_authored_role=True)
                 if early_voice_fixes:
                     logging.getLogger(__name__).info('第 %d 段於格式檢查前補回固定對白 ID', seg['index'] + 1)
+            if model_writer and req.get('teppan_h3_27b'):
+                from film_v2.teppan_h3 import pin_imported_cuts
+                normalized = pin_imported_cuts(normalized, brief)
             prompt = validate_film_format(
                 normalized,seg['seconds'],req['sound_mode'],
                 shot_headings_only=bool(model_writer and req.get('teppan_h3_27b')))

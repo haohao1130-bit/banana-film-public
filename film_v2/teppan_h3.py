@@ -122,6 +122,25 @@ def _locked_lines(job, seg):
     )
 
 
+def pin_imported_cuts(prompt, commission):
+    """The author's cut starts are data, not decisions for the translator."""
+    starts = re.findall(r'(?m)^[ \t]*鏡頭[ \t]+[0-9]+[｜|][^\n]*[｜|]切點[：:](\d{2}:\d{2}(?:\.\d{1,3})?)–[^\n]*（段內）[ \t]*$', commission)
+    if not starts or not (body := _H3_SHOT_BODY.search(prompt)):
+        return prompt
+    block = body[1]
+    if len(_SHOT.findall(block)) != len(starts):
+        return prompt  # The normal shot-count validator will reject it.
+    def replace(match):
+        index = int(match[1]) - 1
+        if not 0 <= index < len(starts):
+            return match[0]
+        point = starts[index]
+        sec, _, millis = point.partition('.')
+        return f'[Shot {index + 1}]' + (f' At {sec}.{millis.ljust(3, "0")}, ' if index else ' ')
+    block = re.sub(r'(?m)^[ \t]*\[Shot[ \t]+([0-9]+)\][ \t]*(?:At[ \t]+\d{1,2}:\d{2}(?:\.\d+)?[ \t]*,?[ \t]*)?', replace, block)
+    return prompt[:body.start(1)] + block + prompt[body.end(1):]
+
+
 def validate_generated(prompt, job, seg, locks=None):
     """Fail on incomplete or misbound prompts; preserve exact authored speech."""
     from banana_mv import film

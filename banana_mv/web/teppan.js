@@ -1854,7 +1854,9 @@ function renderStoryboard() {
   button.textContent = current ? `分鏡 ${current.acts.length}/${current.windows.length}` : '分鏡';
   if ($('storyboard').hidden) return;
   const view = current && [current, ...storyboard.history].find(p => p.version === storyboardShowVersion) || current;
-  const canCook = !nativeMode && canCookStoryboard(view);
+  const preview = view?.version === current?.version ? storyboard?.simulation : null;
+  const previewBusy = view?.preview_job_id && ['planning_story','preparing_h3','running','simulating_render'].includes(preview?.status);
+  const canCook = (!nativeMode || view?.imported_script) && !previewBusy && canCookStoryboard(view);
   const simulation = view?.version === current?.version ? storyboard?.simulation : null;
   const archive = storyboardDraftArchive();
   const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job, canCook, nativeMode, $('resolution').value, $('seconds').value,
@@ -1903,6 +1905,14 @@ function renderStoryboard() {
   const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
   pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
   if (slots.length) pane.append(para(slots.join('、'), 'meta'));
+  if (view.imported_script && view === current && !job) {
+    if (previewBusy) pane.append(para('27B 正在把原稿轉成 H3 六欄，還沒送 H3。', 'meta'));
+    else if (preview?.status === 'simulation_ready') pane.append(para('H3 六欄已備好，尚未開拍。', 'meta'));
+    else {
+      if (preview?.error || storyboard?.test_error) pane.append(para(preview?.error || storyboard.test_error));
+      pane.append(btn('請 27B 轉成 H3 六欄', () => storyboardAction('preview_h3', {version:view.version})));
+    }
+  }
   if (view.prompt_test) {
     const prep = simulation?.prep;
     const total = view.windows.length;
@@ -1958,7 +1968,7 @@ function renderStoryboard() {
           field('段尾交接', act.continuity.end)]));
       }
       const trial = simulation?.acts?.[i];
-      if (trial?.render) row.append(para('模擬出片' + (trial.render.previous_act ?
+      if (trial?.render && view.prompt_test) row.append(para('模擬出片' + (trial.render.previous_act ?
         '｜模擬承接 ACT ' + trial.render.previous_act + '；沒有實際末幀' : '｜沒有影片'), 'meta'));
       const prompt = trial?.prompt ?? (view.job_id === job?.id ? job?.segments?.[i]?.prompt : '');
       if (prompt) row.append(el('details', {}, [el('summary', {text: 'H3 提示詞'}), para(prompt),
@@ -2611,6 +2621,44 @@ async function directorOrder(message) {
   render();
 }
 
+function looksLikeActScript(value) {
+  return /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
+    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*\d+/im.test(value);
+}
+async function importActScript(raw, preview) {
+  if (job || pending || restoring || storyboard?.state === 'writing')
+    return showFeedback('請在未開拍的桌子匯入 ACT 原稿。');
+  if (!directorEnabled && preview) return showFeedback('蕉彌 27B 還沒連線，原稿已保留。');
+  pending = true;
+  showFeedback('');
+  render();
+  try {
+    applyChatBindings(raw);
+    const settings = await firstRequest('', dishSeconds());
+    if (!saveTable()) return;
+    const result = await storyboardPost('storyboard', {action: 'import_script', table: tableId, story: raw, settings,
+      preview, composer_seconds: String(dishSeconds())}, '匯入逐鏡 ACT');
+    storyboard = result;
+    $('shared').value = result.current.settings.kitchen_shared_setup;
+    storyboardFocus = storyboardAuto = storyboardShowVersion = null;
+    storyboardAt = directorTurns.length + 2;
+    pendingOrder = null;
+    savePending();
+    directorTurns.push({role: 'user', content: raw}, {role: 'assistant',
+      content: '已匯入 ' + result.current.acts.length + ' 段 ACT，保留原稿。' +
+        (preview ? '27B 正在備稿，不送 H3。' : '分鏡可查看，尚未開拍。')});
+    $('menu').value = '';
+    autoGrow();
+    saveTable();
+    renderProjectOptions();
+    showStoryboard(true);
+  } catch (error) {
+    showFeedback(error.message);
+  } finally {
+    pending = false;
+    render();
+  }
+}
 function looksLikeNative(value) {
   const src = value.trim().replace(/^\x60{3}(?:text|h3|plaintext)?\s*\n/i, '');
   if (!/^(?:subject_definitions\s*:|===\s*CLIP\s+\d+)/i.test(src)) return false;
@@ -2623,7 +2671,7 @@ function renderNativeMode() {
   $('native-mode').disabled = Boolean(job || pending || restoring || storyboard?.state === 'writing' ||
     storyboardAuto || storyboard?.current?.prompt_test);
   $('native-tip').textContent = nativeMode
-    ? '原稿直送，不經 27B。送出箭頭只檢查，按「開拍」才生成。'
+    ? '中文 ACT 由 27B 轉成六欄；已有六欄就直送。送出箭頭不開拍。'
     : looksLikeNative($('menu').value) ? '看起來是 H3 全咒，要切到手動全咒嗎？' : '';
   $('native-tip').hidden = !$('native-tip').textContent;
   $('native-start').hidden = !nativeMode || Boolean(job);
@@ -2640,7 +2688,8 @@ $('native-start').onclick = () => submitNative('start');
 async function submitNative(action) {
   if (!nativeMode || job || !canOrder() || storyboard?.state === 'writing' || storyboard?.current?.prompt_test) return;
   const raw = $('menu').value.trim();
-  if (!looksLikeNative(raw)) return showFeedback('請貼上完整 H3 六欄全咒；不會替你改寫。');
+  if (looksLikeActScript(raw) && !looksLikeNative(raw)) return importActScript(raw, true);
+  if (!looksLikeNative(raw)) return showFeedback('請貼上逐鏡 ACT，或完整 H3 六欄全咒。');
   pending = true;
   showFeedback('');
   render();
@@ -2674,6 +2723,7 @@ $('menu-form').onsubmit = event => {
   event.preventDefault();
   const menu = $('menu').value.trim();
   if (!menu || !(canOrder() || canChat())) return;
+  if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu, nativeMode);
   if (nativeMode) return submitNative('validate');
   if (looksLikeNative(menu)) return showFeedback('看起來是 H3 全咒。請切到「手動全咒」再檢查或開拍。');
   if (job && canOrder() && CAST_COMMAND.test(menu)) return castOrder(menu);
