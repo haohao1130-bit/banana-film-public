@@ -1826,16 +1826,28 @@ function commandProse(message) {
   // Dialogue punctuation and literal commands spoken by a character are not user intent.
   return message.replace(/「[^」]*」|『[^』]*』|“[^”]*”|＂[^＂]*＂|"[^"]*"/g, ' ');
 }
+function discussingCue(message) {
+  const cue = commandProse(message).trim();
+  if (/(?:^(?:蕉彌[，、:\s]*)?(?:先聊|只聊|只想聊|只討論|先別(?:改|寫)|先不(?:改|寫)|先不要(?:改|寫)|不要改|不改|不要寫稿)|(?:不用|先不用|暫時不必|不要|別急著)\s*(?:寫|出|交)(?:任何)?(?:稿|分鏡))/.test(cue)) return true;
+  if (wantsPreview(cue)) return false;
+  if (/^(?:請|幫我|請幫我|麻煩(?:幫我)?)\s*(?:寫|整理|規劃|出|給我|做|調整|改)/.test(cue)) return false;
+  return /(?:[?？]$|(?:你覺得|你怎麼看|(?:想|要)知道|想問|我在想|有什麼(?:想法|建議)|是要.{0,16}還是|會不會|行不行|可以嗎|起來嗎|好不好|適合嗎|能接嗎|會怎樣)[^。！!]{0,24}[。]?$)/.test(cue);
+}
+function continuationCue(message) {
+  const cue = commandProse(message).trim().replace(/^(?:蕉彌|蕉猿)\s*[，、：:,]?\s*/, '');
+  return /^(?:(?:幫我|請|我要|我們|那就|那我們)\s*)?(?:續拍|接拍|接著拍|接下來(?:這段)?[要來想]?拍|(?:延續|接續|接著|接)(?:剛才|剛剛|上一段|上段|前一段)|(?:從|沿用)(?:上一段|上段|剛才|剛剛)(?:的)?(?:接|尾幀|結尾|動作)|照(?:上一段|剛才|剛剛)的(?:尾巴|結尾|末幀)接|第[二三四五六七八九十2-9]段|下一段(?:[，、：:,\s]|(?:要|來|想)?拍|換|接著|改成))/.test(cue) ||
+    (wantsPreview(cue) && /(?:續拍|接拍|延續|接續)(?:上|前|剛)/.test(cue));
+}
 function wantsPreview(message) {
   const cue = commandProse(message);
   if (/(?:先聊|只聊|只討論)/.test(cue)) return false;
-  return /(?:先(?:幫我|請)?(?:給我|出|寫|看|整理|給|列)(?:一下|個|一個|一版|大概|份)?\s*(?:拍攝)?(?:提示詞|分鏡|稿)|(?:提示詞|分鏡|稿).{0,16}(?:我先看|給我看|我看看|先看看)|只(?:要|出|寫)(?:提示詞|分鏡|稿)|(?:給我|讓我)看(?:一下|一眼|看)?\s*(?:拍攝)?(?:提示詞|分鏡|稿))/.test(cue);
+  return /(?:先(?:幫我|請)?(?:給我|出|寫|看|整理|給|列)(?:一下|個|一個|一版|大概|份)?\s*(?:拍攝)?(?:提示詞|分鏡|稿)|(?:提示詞|分鏡|稿).{0,16}(?:我先看|給我看|我看看|先看看)|(?:分鏡|提示詞|稿).{0,10}(?:我過目|讓我先看)|(?:只(?:要|出|寫)|做(?:個|一個|一版))\s*(?:提示詞|分鏡|稿)(?=\s*(?:讓我|給我|我看|[，。！？?]|$))|(?:給我|讓我)看(?:一下|一眼|看)?\s*(?:拍攝)?(?:提示詞|分鏡|稿))/.test(cue);
 }
 function shootingIntent(message) {
   const cue = commandProse(message).trim().replace(/^(?:蕉彌|蕉猿)\s*[，、：:,]?\s*/, '');
   if (wantsPreview(cue) || /[?？]|(?:你覺得|怎麼拍比較|要不要|能不能|可不可以|好不好|怎麼樣)[。！!？?]?$/.test(cue) ||
       /(?:先聊|只聊|只討論|先看稿|先看分鏡|只寫稿|暫不拍|(?:不要|先別|先不|不用|暫不|別急著)\s*(?:開炒|開拍|生成|渲染|拍攝|續拍|接拍|拍[。！!，、,]|拍$))/.test(cue)) return '';
-  if (/^(?:(?:幫我|請|我要)\s*)?(?:續拍|接拍|接著拍|接下來(?:這段)?[要來想]?拍|(?:延續|接續|接著|接)(?:剛才|剛剛|上一段|上段|前一段)|(?:第[二三四五六七八九十2-9]段|下一段(?:(?:要|來|想)?拍|換|接著|改成)))/.test(cue)) return 'continue';
+  if (continuationCue(cue)) return 'continue';
   if (/^(?:重拍|重炒|改(?:成|為)拍)/.test(cue)) return 'retake';
   if (/^(?:(?:幫我|請|我要|我想|來|試著|直接)\s*)?(?:粗\s*cue\b|拍(?:一段|一支|一部|支|個|攝|成)|拍(?=\s|[：:]))/i.test(cue) || /^(?:幫我|我要)\s*拍/.test(cue)) return 'shoot';
   return '';
@@ -1932,7 +1944,7 @@ async function directorOrder(message) {
   if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
     return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
   }
-  const discussOnly = /^\s*(?:先聊|只聊|只想聊|只討論|先別改|先不改|先不要改|不要改|不改|不要寫稿)/.test(message);
+  const discussOnly = discussingCue(message);
   const scopedTarget = !discussOnly ? scopedStoryboardEdit(message) : null;
   if (scopedTarget?.ambiguous && (!storyboardFocus || /\bACT[ \t]*[0-9]|第[ \t]*[0-9]+[ \t]*鏡/i.test(message)))
     return showFeedback('請一次指定一段或一鏡，原稿不動。');
@@ -1961,7 +1973,7 @@ async function directorOrder(message) {
   const direct = shootCommand.test(actionText) ? null : actionText.match(/^(?:直接生成|直接開炒|直接開拍)[：:\s]+([\s\S]+)$/)
     ?? message.match(/^([\s\S]+?)[\r\n]+(?:直接生成|直接開炒|直接開拍)[。！!]?$/);
   const holdRender = previewOnly || /(?:不要|先不|暫不|別|不必)\s*(?:開炒|開拍|直接生成|開始生成|渲染)/.test(commandProse(message));
-  if (!holdRender && (direct || shootCommand.test(actionText))) {
+  if (!discussOnly && !holdRender && (direct || shootCommand.test(actionText))) {
     if (direct && !job && canOrder()) return handoffDraft(direct[1].trim(), dishSeconds(), true);
     if (storyboard) {
       if (!job) {
@@ -1990,12 +2002,13 @@ async function directorOrder(message) {
   if (storyboard?.state === 'writing' && !job) return showFeedback('這版分鏡正在寫，等蕉彌寫完再下新的 CUE。');
   if (storyboard?.current?.prompt_test && !job && !discussOnly)
     return showFeedback('這桌是試寫。用「試寫：新 CUE」可以再跑；正式拍攝請新開一桌。');
-  const continuation = (direct ? shootingIntent(direct[1].trim()) : intent) === 'continue';
+  const continuation = !discussOnly &&
+    ((direct ? shootingIntent(direct[1].trim()) : intent) === 'continue' || (previewOnly && continuationCue(message)));
   const base = continuation ? continuationBase() : null;
   if (continuation && !base) return showFeedback('找不到這桌已完成的上一段毛片，沒有開始續拍。');
   if (intent === 'retake' && job && (nextAction() !== 'repeat' || !canOrder()))
     return showFeedback('這版已採用或正在拍。要往後接就說「延續上一段」，原片不動。');
-  if (!job) applyChatBindings(message);
+  if (!job && !discussOnly) applyChatBindings(message);
   const past = base && latestDish().attempts[base.take];
   const lastShot = base ? job.segments[base.clips.at(-1)] : null;
   const sceneTail = lastShot?.director_plan?.ending ?? lastShot?.director_plan?.event ?? lastShot?.brief ?? '';
@@ -2038,6 +2051,7 @@ async function directorOrder(message) {
         aspect: job?.request?.aspect ?? $('aspect').value,
         seconds: settingsAtSend.seconds,
         shooting: settingsAtSend,
+        turn_mode: discussOnly ? 'discussion' : previewOnly ? 'preview' : 'auto',
         image_slots: job ? (job.request?.image_slots ?? []) : localSlots.map(item => item?.id || null),
         slots_summary: imageReferences().map(ref => {
           const item = !job ? localSlots[ref.slot - 1] : null;
@@ -2051,7 +2065,7 @@ async function directorOrder(message) {
     const block = reply.match(/^```draft\s*\r?\n([\s\S]*?)^\s*```\s*$/im);
     const parsedDraft = keep ? message : (block?.[1]?.trim() || '');
     checkedShooting = result.draft_status === 'draft' ? result.shooting : null;
-    const serverWithheld = ['chat', 'clarify'].includes(result.draft_status);
+    const serverWithheld = discussOnly || ['chat', 'clarify'].includes(result.draft_status);
     const claimedDelivery = !serverWithheld && !parsedDraft && (
       /(?:直接出完整稿|(?:完整|最終)分鏡稿[^`\n]{0,40}|已產生的稿|這版分鏡|改好了|改成\s*\d+\s*秒了)[：:！!。]?/m.test(reply)
       || /^【(?:規格|共同設定|\d+:\d+)/m.test(reply)

@@ -233,6 +233,22 @@ def _save(root, table, data):
         _write(root, table, data)
 
 
+def _authored_segment_hints(story, count):
+    # Accept only a complete consecutive set of explicit segment cues.
+    # Unlabelled rough briefs still use the director's generated outline and beats.
+    markers = list(re.finditer(r'(?m)(?:^|(?<=[。；;]))[ \t]*第\s*([一二三四五六七八九十]|\d{1,2})\s*段[：: \t]?', story))
+    numbers = dict(zip('一二三四五六七八九十', range(1,11)))
+    for start in range(len(markers)-count, -1, -1):
+        group = markers[start:start+count]
+        if [int(m[1]) if m[1].isdigit() else numbers[m[1]] for m in group] != list(range(1,count+1)):
+            continue
+        hints = [story[m.end():markers[start+i+1].start() if start+i+1 < len(markers) else len(story)].strip()
+                 for i,m in enumerate(group)]
+        if all(hints):
+            return [h[:1600] for h in hints]
+    return []
+
+
 def _run(root, table, data, gpu_lock, outline_only):
     try:
         agent.ensure_bonsai_warm()
@@ -289,15 +305,20 @@ def _run(root, table, data, gpu_lock, outline_only):
         if authored is not None and not plan['acts']:
             plan['acts'] = authored[2]
             _save(root, table, data)
+        hints = _authored_segment_hints(plan['story'], len(plan['windows']))
         for i in range(len(plan['acts']), len(plan['windows'])):
             context = {'outline': plan['outline'], 'beat': plan['beats'][i],
-                       'source_draft': plan['story'][:4000],
+                       'author_current_act': hints[i] if hints else '',
+                       'source_draft': '' if hints else plan['story'][:4000],
+                       'next_beat_do_not_perform': (hints[i+1] if hints else plan['beats'][i+1]) if i+1 < len(plan['windows']) else '',
                        'window': plan['windows'][i], 'shared': plan['settings']['kitchen_shared_setup'],
                        'slots': plan['settings']['image_slots'],
                        'incoming': plan['acts'][-1]['ending'] if plan['acts'] else '',
                        'final_act': i == len(plan['windows']) - 1}
             plan['acts'].append(_retry(lambda: _act(ask(
-                '只寫本段（建議 3–4 鏡）。跨鏡延續同一動作，中段保留未完動勢給下一段接續，不擅自加片尾定格。'
+                '只寫本段（建議 3–4 鏡）；有 author_current_act 時以它為准，只用本段指定動作與台詞。'
+                '大綱、上一段尾巴與 next_beat_do_not_perform 只用來銜接，不得重演或偷跑下一段動作和台詞。'
+                '跨鏡延續同一動作，中段保留未完動勢給下一段接續，不擅自加片尾定格。'
                 '嚴禁相鄰鏡頭重複句型或空泛對拳，具體寫出招式力學、服裝風塵反應與多變焦段運鏡。'
                 '回 JSON：title, shots[{action,camera,cut}], ending。每個 cut 寫段內秒數與動作切點。', context))))
             _save(root, table, data)
@@ -424,10 +445,19 @@ def build_request(plan):
     if len(plan['acts']) != len(plan['windows']):
         raise ValueError('分鏡尚未完成。')
     parts = []
-    for window, act in zip(plan['windows'], plan['acts']):
+    hints = _authored_segment_hints(plan.get('story',''), len(plan['windows']))
+    fixed = re.sub(r'@(?:圖片|图片|image)\s*(\d+)', lambda m: f'<Picture {int(m[1])}>',
+                   plan['settings'].get('kitchen_shared_setup',''), flags=re.I)
+    from banana_mv.direction_contract import authored_dialogue
+    for i, (window, act) in enumerate(zip(plan['windows'], plan['acts'])):
         lines = [f"【{clock(window['start'])} - {clock(window['end'])}】 — {act['title']}"]
         for number, shot in enumerate(act['shots'], 1):
             lines.append(f"鏡頭 {number}｜動作：{shot['action']}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
+        if hints and plan['settings'].get('sound_mode') != 'ambient':
+            # The user's named action is the authority; the model may paraphrase
+            # or omit the actor name inside a prose camera direction.
+            for lock in authored_dialogue(hints[i], fixed):
+                lines.append(f"指定對白：{lock.get('role') or lock['speaker']}：「{lock['line']}」")
         lines.append('段尾接續：' + act['ending'])
         parts.append('\n'.join(lines))
     menu = '\n\n'.join(parts)

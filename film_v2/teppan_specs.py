@@ -38,7 +38,7 @@ def _timeline(total, cap):
     from film_v2.teppan_storyboard import timeline
     return [(row['start'], row['end']) for row in timeline(total, cap)]
 
-def shooting_settings(selected, text):
+def shooting_settings(selected, text, *, discussion=False):
     if not isinstance(selected, dict):
         raise ValueError('拍攝設定格式不正確。')
     resolution = _int_field(selected.get('resolution'), RESOLUTIONS, '解析度')
@@ -55,7 +55,8 @@ def shooting_settings(selected, text):
                    mode=mode, seconds=total, segment_seconds=cap)
     # Pasted scripts use the existing manual/KEEP path. Do not scrape prior
     # messages, dialogue, examples, comparisons or negated settings.
-    chat_only = bool(_CHAT_ONLY.search(text))
+    prose = re.sub(r'「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"', ' ',text)
+    chat_only = discussion or bool(_CHAT_ONLY.search(prose))
     if cap > _max_cap(resolution) and chat_only:
         cap = current['segment_seconds'] = _max_cap(resolution)
     if _CLOCK.search(text) or len(text) > 800 or chat_only:

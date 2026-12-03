@@ -749,6 +749,7 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
         task['authored_dialogue'] = locks
         task['dialogue_contract'] = (
             'Each listed line must be spoken exactly once by its named speaker, never by the addressee. '
+            'The approved dialogue row restates the same line from the action; never make it another shot or repeat it. '
             'In subject_definitions, bind each speaking <Subject N> to its exact reference <Picture N> on one line. '
             'Use the native H3 speaker and dialogue tags, with natural shot prose: write the speaker\'s '
             '<Subject N> (Sx) right before each line\'s speech verb, and never put another actor\'s (Sx) tag '
@@ -803,6 +804,9 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
             normalized = normalize_prompt(raw,len(refs)+int(bool(deferred_tail)))
+            if req.get('teppan_h3_27b') and locks:
+                from banana_mv.direction_contract import clean_h3_non_shot_dialogue
+                normalized = clean_h3_non_shot_dialogue(normalized)
             if job.get('kitchen') and locks:
                 # Repair known authored voice IDs before the structural validator can reject missing tags.
                 from banana_mv.direction_contract import fix_speaker_tags

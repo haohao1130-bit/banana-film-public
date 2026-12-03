@@ -56,7 +56,7 @@ _CAST_LINE = re.compile(r'^\s*<Picture (\d+)>\s*[=＝]\s*([^，,：:\s。；;=�
 _CAST_ROLE_LINE = re.compile(r'^\s*<Picture (\d+)>\s*[=＝]\s*[^，,：:\s。；;=＝]+\s*[=＝]\s*(S[1-8])(?![0-9])', re.M | re.I)
 _QUOTED_LINE = re.compile(r'「([^」\n]+)」|『([^』\n]+)』')
 _VOICE_CUE = re.compile(
-    r'(?:說|問|喊|吼|答|提醒|回應|低語|嘀咕|抱怨|忍笑|鎮定|旁白|開口|开口|说|问|答)[^：:\n，,。！？；;]{0,8}[：:]\s*$'
+    r'(?:說|問|喊|吼|答|提醒|回應|低語|嘀咕|抱怨|忍笑|鎮定|旁白|開口|开口|说|问)(?:[^：:\n，,。！？；;]{0,8}[：:]|著|着)?\s*$'
 )
 _SPEAKER_CUE = re.compile(r'<Subject (\d+)>\s*\(S\d+\)\s*[:：,，]?\s*$', re.I)
 _SPEECH_VERB = re.compile(
@@ -87,6 +87,14 @@ def authored_dialogue(brief, shared):
     )
     # 最簡寫法「S5：「…」」「S5（驚喜）：「…」」「小浣：「…」」：冒號前只有說話者（加語氣）也算台詞。
     bare = re.compile(rf'^\s*(?:[-*•]\s*)?(?P<speaker>{names})\s*(?:[（(][^）)\n]{{0,20}}[）)])?\s*[：:]\s*$', re.I)
+    # When generated ACTs have labelled fields, only Action owns dialogue.
+    # Quotes in camera, cut instructions and the outgoing context are reminders, not spoken again.
+    actions = re.findall(r'(?m)^[ \t]*鏡頭\s*\d+\s*[｜|]\s*動作[：:]([^\r\n]*?)(?=\s*[｜|]\s*(?:運鏡|切點)[：:]|$)', brief)
+    locked_rows = re.findall(r'(?m)^[ \t]*指定對白[：:][ \t]*([^\r\n]+)', brief) if actions else []
+    if locked_rows:
+        brief = '\n'.join(locked_rows)
+    elif actions:
+        brief = '\n'.join(actions)
     locks, after_quote = [], 0
     for quote in _QUOTED_LINE.finditer(brief):
         lead = re.split(r'[\n。！？；;]', brief[after_quote:quote.start()])[-1]
@@ -100,6 +108,12 @@ def authored_dialogue(brief, shared):
         if len(speakers) > 1 and (exchange := addressed.search(lead)):
             speaker = exchange['speaker'].upper()
             speakers = {picture for alias, picture in cast if alias.upper() == speaker}
+        elif len(speakers) > 1 and re.search(r'[，,]', lead):
+            # Separate an already completed visual clause from the final speaking clause.
+            last = re.split(r'[，,]', lead)[-1]
+            narrowed = {picture for alias, picture in cast if mentioned(alias, last)}
+            if len(narrowed) == 1:
+                speakers = narrowed
         if len(speakers) == 1:
             picture = speakers.pop()
             roles = [alias for alias, number in cast if number == picture and re.fullmatch(r'S[1-8]', alias)]
@@ -121,6 +135,18 @@ def _definition_rows(definitions):
 
 
 _TAGGED = re.compile(r'<Subject (\d+)>\s*\((S\d+)\)')
+
+
+def clean_h3_non_shot_dialogue(prompt):
+    """Leave audible text and delivery cues exclusively inside named shots."""
+    head, sep, rest = prompt.partition('detailed_description:')
+    if not sep:
+        return prompt
+    shots, marker, tail = rest.partition('overall_soundscape:')
+    def clean(text):
+        text = _VOICE_LINE.sub('the spoken text timed in the shot', text)
+        return re.sub(r'[ \t]*\(S[1-8]\)', '', text)
+    return clean(head) + sep + shots + marker + clean(tail)
 
 
 def fix_speaker_tags(prompt, locks, *, pin_authored_role=False):
@@ -173,8 +199,8 @@ def fix_speaker_tags(prompt, locks, *, pin_authored_role=False):
         start = line.start()
         if expected:
             # Remove a wrong voice only in the speech cue immediately attached to this line.
-            nearby = re.search(r'(?:<Subject \d+>|[\w\u3400-\u9fff’-]+)\s*\(S\d+\)'
-                               r'\s*(?:(?:says?|asks?|replies|whispers?)\s*)?[,：:，]?\s*$',
+            nearby = re.search(r'(?:<Subject \d+>(?:\s*\(S\d+\))?|[\w\u3400-\u9fff’-]+\s*\(S\d+\))'
+                               r'\s*(?:(?:says?|asks?|replies|whispers?|speaks?)\s*)?[,：:，]?\s*$',
                                shots[max(cursor, shot_start):start], re.I)
             if nearby:
                 start = max(cursor, shot_start) + nearby.start()

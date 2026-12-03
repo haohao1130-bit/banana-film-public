@@ -428,7 +428,10 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
         '未指定場景時，請依角色服裝氣質與主題設計最具電影感的實景（如古剎青石武道場、狂風落葉迴廊、雲霧山巔等）。\n'
         '3. 【拒絕流水帳與複讀機】：每一鏡必須推進全新動作，嚴禁相鄰鏡頭重複同樣的句型或「拳頭碰拳頭」。'
         '寫出誰或什麼在移動、往哪裡移動、速度如何變化、接觸後有什麼可見反應，並交代景別、焦段與機位。\n'
-        '4. 【純聊天 vs 俐落交稿】：若使用者只是閒聊或問問題，你可以幽默有主見地陪他聊天抬槓；'
+        '4. 【先接住這句話】：若是只討論，先直接回應當下問題，說自己會選哪個拍法及一個具體理由。'
+        '把「如果……」「你覺得？」當成討論，不當成定案；引用台詞不是操作指令。'
+        '只改指定內容，保留前一輪已確認的人物、場景、尺度與禁忌；有兩種解讀且會真的影響成品才問一句。'
+        '聊天不報交稿、不假裝開拍；語氣自然，必要時指出使用者方案的取捨。'
         '但只要使用者給了拍攝主題或修改指令，正文最多只寫 1 句俐落確認（40 字以內，禁止廢話說教、禁止條列解釋設定），立刻在下方給出 ```draft ... ``` 完整分鏡稿！\n'
         + '\n' + TRADITIONAL_CHINESE + '\n' + MOTION_COVERAGE_ZH + THINKING_RULE
     )
@@ -600,7 +603,8 @@ def kitchen_chat(body, progress=lambda phase: None):
     if 'shooting' in body:
         from film_v2.teppan_specs import shooting_settings, shooting_context
         try:
-            shot, chat_only = shooting_settings(body['shooting'], current[-1]['content'])
+            shot, chat_only = shooting_settings(body['shooting'], current[-1]['content'],
+                                                discussion=body.get('turn_mode') == 'discussion')
             context = shooting_context(shot, chat_only, slots)
         except ValueError as error:
             return {'reply': str(error), 'draft_status': 'clarify', 'shooting': None,
