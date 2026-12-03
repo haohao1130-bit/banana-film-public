@@ -1518,6 +1518,12 @@ function renderStoryboard() {
         if (editable) row.append(btn('修改第 ' + (index + 1) + ' 鏡', () => focusStoryboard(i, index)));
       });
       row.append(para('段尾接續：' + act.ending));
+      if (act.continuity) {
+        const field = (label, items) => para(label + '：' + (Object.values(items ?? {}).join('\n') || '無'));
+        row.append(el('details', {}, [el('summary', {text: '場記筆記本'}),
+          field('開場', act.continuity.start), field('本段變更', act.continuity.changes),
+          field('段尾交接', act.continuity.end)]));
+      }
       const trial = simulation?.acts?.[i];
       if (trial?.render) row.append(para('模擬出片' + (trial.render.previous_act ?
         '｜模擬承接 ACT ' + trial.render.previous_act + '；沒有實際末幀' : '｜沒有影片'), 'meta'));

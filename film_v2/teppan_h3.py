@@ -161,6 +161,7 @@ def _fingerprint(job, seg, originals, hashes, guide_hash):
         'writer': WRITER_ID,
         'storyboard_version': job['request']['storyboard_version'],
         'segment': seg['index'], 'event': seg['director_plan']['event'],
+        **({'physical_continuity': seg['physical_continuity']} if seg.get('physical_continuity') else {}),
         'fixed': seg.get('fixed_reference_settings') or job.get('shared_setup') or '',
         'seconds': seg['seconds'], 'frames': seg['frames'],
         'model_frames': seg['model_frames'], 'mode': job['request']['mode'],

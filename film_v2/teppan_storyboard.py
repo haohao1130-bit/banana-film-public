@@ -8,6 +8,7 @@ import uuid
 
 from banana_mv.shooting_rules import MOTION_COVERAGE_ZH, TRADITIONAL_CHINESE
 from film_v2 import teppan_agent as agent
+from film_v2 import teppan_notebook as notebook
 
 LOCK = threading.RLock()
 RUNNING = set()
@@ -215,8 +216,25 @@ def _act(value):
     shots = value.get('shots')
     if not isinstance(shots, list) or not 1 <= len(shots) <= 5:
         raise ValueError('每段須有 1–5 鏡。')
-    return {'title': _text(value.get('title'), 60), 'shots': [_shot(row) for row in shots],
-            'ending': _text(value.get('ending'), 360)}
+    act = {'title': _text(value.get('title'), 60), 'shots': [_shot(row) for row in shots],
+           'ending': _text(value.get('ending'), 360)}
+    if 'continuity_changes' in value:
+        act['continuity_changes'] = notebook.normalize(value['continuity_changes'])
+    return act
+
+
+def _record(act, incoming, fallback=None):
+    changes = act.pop('continuity_changes', fallback or {})
+    note = notebook.entry(incoming, changes)
+    if note['start'] or note['changes']:
+        act['continuity'] = note
+    else:
+        act.pop('continuity', None)
+    return act
+
+
+def _next_state(act, phase):
+    return (act or {}).get('continuity', {}).get(phase, {})
 
 
 def _retry(write):
@@ -261,19 +279,56 @@ def _run(root, table, data, gpu_lock, outline_only):
             old = plan['acts'][index]
             incoming = plan['acts'][index - 1]['ending'] if index else ''
             next_act = plan['acts'][index + 1] if index + 1 < len(plan['acts']) else None
+            current_state = (_next_state(plan['acts'][index-1], 'end') if index
+                             else plan.get('continuity_start', {}))
             context = {'instruction': rev['instruction'], 'act': old, 'shot_index_zero_based': rev['shot'],
+                       'incoming_continuity': current_state,
                        'window': plan['windows'][index], 'incoming': incoming, 'next_act': next_act,
                        'outline': plan['outline'], 'shared': plan['settings']['kitchen_shared_setup']}
             if rev['shot'] is None:
                 updated = _retry(lambda: _act(ask(
-                    '修訂指定 ACT。保留時間窗、接續與角色綁定。JSON：title, shots[{action,camera,cut}], ending。', context)))
+                    '修訂指定 ACT。保留時間窗、接續與角色綁定。JSON：title, shots[{action,camera,cut}], ending, '
+                    'continuity_changes（修訂後本段完整的物件變更表，不保留已取消的變更）。' + notebook.NOTEBOOK_RULE,
+                    context)))
             else:
                 updated = copy.deepcopy(old)
-                replacement = _retry(lambda: _shot(ask(
-                    '只重寫指定鏡頭。保留其時間點與前後鏡銜接。JSON：action, camera, cut。', context)))
+                def replace_shot():
+                    raw = ask('只重寫指定鏡頭。保留其時間點與前後鏡銜接。JSON：action, camera, cut。'
+                              '若此鏡改變原本段尾物件結果，另回 continuity_changes（本段完整的變更表）'
+                              '與 ending（新版段尾）。單改運鏡不得提供這兩個欄位。' + notebook.NOTEBOOK_RULE, context)
+                    replacement = _shot(raw)
+                    if 'continuity_changes' in raw:
+                        changes = notebook.normalize(raw['continuity_changes'])
+                        ending = _text(raw.get('ending'), 360)
+                        updated.update(continuity_changes=changes, ending=ending)
+                    return replacement
+                replacement = _retry(replace_shot)
                 replacement['cut'] = old['shots'][rev['shot']]['cut']
                 updated['shots'][rev['shot']] = replacement
-            if next_act and updated['ending'] != old['ending']:
+            _record(updated, current_state, _next_state(old, 'changes'))
+            changed_state = _next_state(updated, 'end') != _next_state(old, 'end')
+            if next_act and changed_state:
+                # Propagate only across the affected boundary; stop as soon as the old end-state is restored.
+                previous = updated
+                for j in range(index + 1, len(plan['acts'])):
+                    previous_act = plan['acts'][j]
+                    next_context = {'act': previous_act, 'incoming': previous['ending'],
+                                    'incoming_continuity': _next_state(previous, 'end'),
+                                    'old_incoming_continuity': _next_state(previous_act, 'start'),
+                                    'window': plan['windows'][j], 'outline': plan['outline']}
+                    def repair_state():
+                        raw = ask('只修訂與新場記衝突的內容。保留未受影響的動作、台詞、鏡頭數、運鏡及時間，'
+                                  '不得重演上一段。權威：incoming_continuity；舊大綱或舊稿不覆蓋它。'
+                                  'JSON：title, shots[{action,camera,cut}], ending, continuity_changes。'
+                                  + notebook.NOTEBOOK_RULE, next_context)
+                        act = _act(raw)
+                        if len(act['shots']) != len(previous_act['shots']):
+                            raise ValueError('場記重接不得更動鏡數。')
+                        return _record(act, next_context['incoming_continuity'], _next_state(previous_act, 'changes'))
+                    previous = plan['acts'][j] = _retry(repair_state)
+                    if _next_state(previous, 'end') == _next_state(previous_act, 'end'):
+                        break
+            elif next_act and updated['ending'] != old['ending']:
                 # Keep the following act's own ending so later acts stay valid.
                 next_context = dict(context, incoming=updated['ending'], act=next_act)
                 opening = _retry(lambda: _shot(ask(
@@ -291,13 +346,16 @@ def _run(root, table, data, gpu_lock, outline_only):
                 def outline():
                     result = ask(
                         '寫全片大綱與逐段事件。若 story 已包含具體分鏡與招式運鏡，完整吸收保留其精華與場景設定，勿退化成空泛摘要。'
-                        '時間窗由程式固定。只回 JSON：outline（字串），beats（每個時間窗一個具體事件與視覺亮點字串）。',
+                        '時間窗由程式固定。只回 JSON：outline（字串），beats（每個時間窗一個具體事件與視覺亮點字串），'
+                        'continuity_start（第一段開場服裝道具表，無確定物件就回 {}，不要提前填段尾狀態）。'
+                        + notebook.NOTEBOOK_RULE,
                         {'story': plan['story'], 'settings': plan['settings'], 'windows': plan['windows']})
                     beats = result['beats']
                     if not isinstance(beats, list) or len(beats) != len(plan['windows']):
                         raise ValueError('大綱的事件數量與時間窗不同。')
-                    return _text(result['outline'], 2000), [_text(beat, 400) for beat in beats]
-                plan['outline'], plan['beats'] = _retry(outline)
+                    return (_text(result['outline'], 2000), [_text(beat, 400) for beat in beats],
+                            notebook.normalize(result.get('continuity_start', {})))
+                plan['outline'], plan['beats'], plan['continuity_start'] = _retry(outline)
             _save(root, table, data)
         if outline_only:
             data['state'] = 'outlined'
@@ -307,6 +365,8 @@ def _run(root, table, data, gpu_lock, outline_only):
             _save(root, table, data)
         hints = _authored_segment_hints(plan['story'], len(plan['windows']))
         for i in range(len(plan['acts']), len(plan['windows'])):
+            current_state = (_next_state(plan['acts'][-1], 'end') if plan['acts']
+                             else plan.get('continuity_start', {}))
             context = {'outline': plan['outline'], 'beat': plan['beats'][i],
                        'author_current_act': hints[i] if hints else '',
                        'source_draft': '' if hints else plan['story'][:4000],
@@ -314,13 +374,16 @@ def _run(root, table, data, gpu_lock, outline_only):
                        'window': plan['windows'][i], 'shared': plan['settings']['kitchen_shared_setup'],
                        'slots': plan['settings']['image_slots'],
                        'incoming': plan['acts'][-1]['ending'] if plan['acts'] else '',
+                       'incoming_continuity': current_state,
                        'final_act': i == len(plan['windows']) - 1}
-            plan['acts'].append(_retry(lambda: _act(ask(
+            plan['acts'].append(_retry(lambda: _record(_act(ask(
                 '只寫本段（建議 3–4 鏡）；有 author_current_act 時以它為准，只用本段指定動作與台詞。'
                 '大綱、上一段尾巴與 next_beat_do_not_perform 只用來銜接，不得重演或偷跑下一段動作和台詞。'
                 '跨鏡延續同一動作，中段保留未完動勢給下一段接續，不擅自加片尾定格。'
                 '嚴禁相鄰鏡頭重複句型或空泛對拳，具體寫出招式力學、服裝風塵反應與多變焦段運鏡。'
-                '回 JSON：title, shots[{action,camera,cut}], ending。每個 cut 寫段內秒數與動作切點。', context))))
+                'incoming_continuity 是段首先決狀態；優先於大綱、共同設定與參考圖內舊服裝，除非有本段明確轉場或換裝。'
+                '回 JSON：title, shots[{action,camera,cut}], ending, continuity_changes（無則 {}）。'
+                '每個 cut 寫段內秒數與動作切點。' + notebook.NOTEBOOK_RULE, context)), current_state)))
             _save(root, table, data)
         build_request(plan)
         data['state'] = 'ready'
@@ -463,6 +526,8 @@ def build_request(plan):
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
                    teppan_h3_27b=True)
+    if any(act.get('continuity') for act in plan['acts']):
+        request['storyboard_continuity'] = [act.get('continuity') for act in plan['acts']]
     request['storyboard_estimated_seconds'] = request.pop('composer_seconds', 'auto') == 'auto'
     request['prompt'] = '\n\n'.join(filter(None, (request['kitchen_shared_setup'], menu)))
     if len(request['prompt']) > 30000:

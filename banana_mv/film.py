@@ -743,6 +743,17 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                        'Continue the current scene through this production boundary. Do not invent a stop, closing beat or music ending. '
                        'Preserve any pause or resolution explicitly required by the local commission.')}
     if fixed:task['fixed_reference_settings']=fixed
+    continuity = None
+    if req.get('teppan_h3_27b'):
+        from film_v2 import teppan_notebook
+        continuity = seg.get('physical_continuity') or teppan_notebook.payload(brief)
+        if continuity:
+            task['physical_continuity'] = continuity
+            task['reference_identity'] = (
+                'Reference pictures identify the same commissioned actors, not their current wardrobe. '
+                'Start with the approved physical_continuity.start even if wardrobe in a reference differs. '
+                'Changes are achieved only at their commissioned shots, never at the start or by replaying a prior action. '
+                'Carry the rest unchanged and keep offscreen props where recorded; never add absent actors.')
     task['adaptation']='cinematography only: freely choose shots, camera moves, coverage and lighting; current_clip_commission events, actors, dialogue and outgoing state are immutable'
     locks = authored_dialogue(brief, fixed) if authored_clip and not correction and req['sound_mode'] != 'ambient' else []
     if locks:
@@ -804,6 +815,8 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
             normalized = normalize_prompt(raw,len(refs)+int(bool(deferred_tail)))
+            if continuity:
+                normalized = teppan_notebook.imprint(normalized, continuity)
             if req.get('teppan_h3_27b') and locks:
                 from banana_mv.direction_contract import clean_h3_non_shot_dialogue
                 normalized = clean_h3_non_shot_dialogue(normalized)
@@ -1131,6 +1144,10 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         manual_plan=make_manual_plan(manual_clips,req,normalize_prompt,map_story,
                                      len(rows),validate_manual_sound,
                                      title=str(req.get('project_name') or '手動 H3 原生攝影'))
+    continuity_rows = req.pop('storyboard_continuity', None)
+    if req.get('teppan_h3_27b') and continuity_rows is not None:
+        from film_v2.teppan_notebook import assign_segments
+        assign_segments(manual_plan['segments'], continuity_rows)
     size=dimensions(req.get('aspect','16:9'),req.get('width'));out=output_dimensions(req.get('aspect','16:9'),req.get('width'))
     if validate_only:
         return {'valid': True, 'segments': len(manual_plan['segments']), 'duration': manual_plan['duration'], 'llm': False}
