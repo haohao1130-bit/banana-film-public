@@ -565,3 +565,18 @@ body { background: var(--bg); }
   content: "!"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 4px;
   border-radius: 50%; background: var(--gold); color: var(--ink); font-size: .68rem; font-weight: 800;
 }
+
+/* On phones the header owns production progress; avoid repeating it in chat. */
+#production-toggle { display: none; }
+@media (max-width: 540px) {
+  .counter[data-production-active="true"] #production-toggle:not([hidden]) {
+    display: flex; align-items: center; gap: .35em; width: fit-content; max-width: 100%;
+    min-height: 36px; padding: 4px 8px; margin-top: 2px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+    color: var(--gold); font: inherit; font-size: .78rem; text-align: left;
+  }
+  .counter[data-production-active="true"]:not([data-mobile-progress-open="true"]) #production-details { display: none; }
+  .counter[data-production-active="true"] #director-meter { display: none; }
+  .counter[data-mobile-progress-open="true"] .production-chevron { transform: rotate(180deg); }
+  .app:has(.counter[data-production-active="true"]) :is(#chat-activity, .production-bubble) { display: none; }
+}

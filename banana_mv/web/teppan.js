@@ -223,10 +223,21 @@ function savePending() {
     else localStorage.removeItem(pendingKey);
   } catch { /* 私密瀏覽等情況可忽略 */ }
 }
+let feedbackTimer;
 function showFeedback(message) {
+  clearTimeout(feedbackTimer);
   $('feedback').textContent = message || '';
   const note = $('footage-feedback');
   if (note) { note.textContent = message || ''; note.hidden = !message; }
+  if (message) {
+    feedbackTimer = setTimeout(() => {
+      const staleReplyFailure = directorRequestFailed;
+      showFeedback('');
+      if (staleReplyFailure) renderDirectorMeter();
+    }, 8500);
+  } else {
+    directorRequestFailed = false;
+  }
 }
 
 /* ---------- 伺服器 ---------- */
@@ -1120,7 +1131,7 @@ function buildMessages(footage, finalFilm) {
         if (grabbed.length) nodes.push(castBubble(grabbed));
         if (!ready && lastDish && lastAttempt && working && !job.kitchen?.serving) {
           nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
-            para(workingText())]));
+            para(workingText())], 'production-bubble'));
         } else if (!ready && lastDish && lastAttempt && paused.has(job.status) && !job.kitchen?.serving) {
           const stuck = clips.find(clip => clip && clip.status !== 'done');
           if (stuck) nodes.push(stuckBubble(stuck, clips.indexOf(stuck)));
@@ -1179,7 +1190,7 @@ function buildMessages(footage, finalFilm) {
       if (history) finalFilm.push(history);
       if (['assembling', 'upscaling_1080p'].includes(job.status)) {
         nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
-          para(job.status === 'upscaling_1080p' ? '蕉彌正在大火收汁，整部升級 2K 中…' : '蕉彌正在用新版重新上菜…')]));
+          para(job.status === 'upscaling_1080p' ? '蕉彌正在大火收汁，整部升級 2K 中…' : '蕉彌正在用新版重新上菜…')], 'production-bubble'));
       }
     }
   }
@@ -1463,6 +1474,37 @@ function renderComfyProgress(status, segment) {
   bar.hidden = !measured;
   if (measured) { bar.max = task.max; bar.value = task.value; }
 }
+function hasProductionProgress(status) {
+  return ['planning_story','preparing_h3','casting','running','retaking','assembling','upscaling_1080p'].includes(status);
+}
+$('production-toggle').onclick = () => {
+  const counter = $('counter');
+  const expanded = counter.dataset.mobileProgressOpen !== 'true';
+  counter.dataset.mobileProgressOpen = String(expanded);
+  $('production-toggle').setAttribute('aria-expanded', String(expanded));
+};
+function renderProductionSummary(status, base, done, total) {
+  const counter = $('counter'), toggle = $('production-toggle');
+  const active = hasProductionProgress(status);
+  counter.dataset.productionActive = String(active);
+  toggle.hidden = !active;
+  if (!active) {
+    counter.dataset.mobileProgressOpen = 'false';
+    toggle.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  const task = job?.comfy_progress;
+  let line = status === 'preparing_h3' ? storyboardPrepMeter()?.label ?? '27B 備稿中' : base;
+  if (status === 'running' && total) {
+    line = '生成中 · ' + done + '/' + total + ' 段';
+    if (task?.state === 'running' && ['SamplerCustomAdvanced','KSampler','KSamplerAdvanced'].includes(task.node) &&
+        Number.isFinite(task.seconds_per_unit) && task.seconds_per_unit > 0 &&
+        Number.isInteger(task.max) && Number.isInteger(task.value) && task.max > task.value) {
+      line += ' · 本段約 ' + Math.ceil((task.max - task.value) * task.seconds_per_unit) + ' 秒';
+    }
+  } else if (status === 'retaking' && !$('comfy-progress').hidden) line = $('comfy-stage').textContent;
+  if ($('production-summary').textContent !== line) $('production-summary').textContent = line;
+}
 function render() {
   const status = job?.status;
   const working = pending || restoring || (Boolean(status) && !idle.has(status));
@@ -1488,6 +1530,7 @@ function render() {
   $('progress').max = clips.length || 1;
   $('progress').value = count;
   renderComfyProgress(status, segment);
+  renderProductionSummary(status, $('status').textContent, count, clips.length);
 
   const orderable = nativeMode ? !job && canOrder() : canChat() || (canOrder() && !(pendingOrder && !pendingOrder.hung));
   $('menu').disabled = !orderable;
@@ -1758,6 +1801,9 @@ function stillCooking(state) {
 }
 function setCurrentJob(id, result) {
   if (!result?.kitchen) throw Error('這個專案不屬於蕉彌鐵板燒。');
+  if (hasProductionProgress(result.status) && (job?.id !== id || !hasProductionProgress(job?.status))) {
+    showFeedback('');
+  }
   job = result;
   localStorage.setItem(storageKey, id);
   if (stillCooking(result)) timer = setTimeout(() => sync(id), 1600);
