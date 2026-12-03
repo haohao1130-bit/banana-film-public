@@ -514,3 +514,16 @@ body { background: var(--bg); }
 @media (max-width: 540px) {
   #footage .clips { grid-template-columns: 1fr; }
 }
+
+
+.whole-retake { margin-top: 16px; color: var(--muted); }
+.whole-retake > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.whole-retake > summary::before { content: "▸"; margin-right: .4em; }
+.whole-retake[open] > summary::before { content: "▾"; }
+@media (max-width: 540px) {
+  .app:has(#footage:not([hidden])) > :is(.tray, .composer) { display: none; }
+  #footage:not([hidden]) { width: 100%; }
+  #footage:has(#footage-next:not([hidden])) .footage-inline-primary { display: none; }
+}
+
+.whole-retake:not([open]) > :not(summary) { display: none; }
