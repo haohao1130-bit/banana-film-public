@@ -493,7 +493,8 @@ function openSheet(id) {
   closeMenuMention();
   for (const sheet of document.querySelectorAll('.sheet')) sheet.hidden = sheet.id !== id;
   $('sheet-backdrop').hidden = false;
-  $(id).querySelector('button')?.focus();
+  if (id === 'sheet-settings' || id === 'sheet-shared') $(id).scrollTop = 0;
+  $(id).querySelector('button')?.focus({preventScroll: true});
 }
 function closeSheets() {
   closeSharedMention();
@@ -516,7 +517,9 @@ $('history-new').onclick = () => {
   renderProjectOptions();
   void projects();
 };
-$('open-shared').onclick = () => { renderReferences(); renderPresets(); fetchPresets(); openSheet('sheet-shared'); };
+$('open-shared').onclick = $('settings-open-shared').onclick = () => {
+  renderReferences(); renderPresets(); fetchPresets(); openSheet('sheet-shared');
+};
 $('sheet-backdrop').onclick = closeSheets;
 for (const close of document.querySelectorAll('[data-close]')) close.onclick = closeSheets;
 document.addEventListener('keydown', event => {
@@ -893,7 +896,7 @@ function castLogBubbles(d) {
         alt: '@圖片' + entry.picture}})]));
     }
     user.append(para(entry.command || '手動修改共同設定'));
-    return [user, bubble('bot', [para(entry.reply), para('共同設定已更新，可以按下面「共同設定」打開確認。', 'meta')])];
+    return [user, bubble('bot', [para(entry.reply), para('共同設定已更新，可以按輸入框旁的「共同設定」查看。', 'meta')])];
   });
 }
 async function act(path, data) {
