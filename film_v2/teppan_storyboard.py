@@ -501,7 +501,7 @@ def begin(root, body, gpu_lock):
         if existing and existing['state'] == 'writing' and existing.get('previous'):
             existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
         if action == 'import_script':
-            from film_v2.teppan_act_import import script_rows, parse
+            from film_v2.teppan_act_import import DIVIDER, SCRIPT_TAIL, script_rows, parse
             from film_v2.teppan_specs import cap_for_width
             raw = body.get('story')
             settings = dict(body['settings'])
@@ -529,6 +529,10 @@ def begin(root, body, gpu_lock):
                     settings['kitchen_shared_setup'] = '\n\n'.join(dict.fromkeys(
                         x for x in [settings['kitchen_shared_setup'], intro] if x))
             source = re.sub(r'\n[ \t]*`{3}\s*$', '', raw.strip())
+            if trailer := SCRIPT_TAIL.search(source):
+                global_notes = DIVIDER.sub('', source[trailer.start():]).strip()
+                settings['kitchen_shared_setup'] = '\n\n'.join(dict.fromkeys(
+                    x for x in [settings['kitchen_shared_setup'], global_notes] if x))
             prior = current['windows'] if append else []
             windows, acts = parse(source, cap, prior, picked if picked in (5, 10, 15) and picked <= cap else None)
             windows = prior + windows

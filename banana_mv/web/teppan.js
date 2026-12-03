@@ -2681,7 +2681,7 @@ async function directorOrder(message) {
 
 function looksLikeActScript(value) {
   return (/^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
-    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*\d+/im.test(value)) ||
+    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:SHOT|鏡頭|镜头)[ \t]*\d+/im.test(value)) ||
     /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*\d+[ \t]*段?[ \t]*[（(｜|:：][ \t]*\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至]/im.test(value);
 }
 async function importActScript(raw) {

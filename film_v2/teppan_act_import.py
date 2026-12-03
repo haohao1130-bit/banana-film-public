@@ -7,14 +7,24 @@ END = rf'(?:{CLOCK}|[?？])'
 DASH = r'[-–—－~～至]'
 RANGE = re.compile(rf'^[ \t]*({CLOCK})[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*({END})[ \t]*(?:s|秒)?[ \t]*$', re.I)
 ACT = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*0*(\d+)[ \t]*(?:[｜|:：][ \t]*)?([^\r\n】]*?)[ \t]*】?[ \t]*$', re.I | re.M)
-SHOT = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*0*(\d+)[ \t]*(?:[｜|:：][ \t]*)?([^\r\n】]*?)[ \t]*】?[ \t]*$', re.I | re.M)
+SHOT = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:SHOT|鏡頭|镜头)[ \t]*0*(\d+)[ \t]*(?:[｜|:：][ \t]*)?([^\r\n】]*?)[ \t]*】?[ \t]*$', re.I | re.M)
 # Story drafts also commonly use a Chinese scene hierarchy: six named
 # chapters containing consecutively numbered filming segments.
 PART = re.compile(rf'^[ \t]*(?:#{{1,6}}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*0*(\d+)[ \t]*(?:段[ \t]*)?(?:[（(｜|:：][ \t]*)({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{CLOCK}[ \t]*(?:s|秒)?)[ \t]*[）)】]*[ \t]*(?:[：:｜|][ \t]*([^\r\n]+))?[ \t]*$', re.I | re.M)
+# Alternate GPT layout: 【ACT01｜title】, followed by a standalone
+# clock row (or the clock after the closing bracket on the same line).
+TITLED_ACT = re.compile(
+    rf'^[ \t]*(?:#{{1,6}}[ \t]+)?【[ \t]*ACT[ \t]*(\d+)[ \t]*[｜|:：][ \t]*([^\r\n】]+)】'
+    rf'[ \t]*(?:\r?\n[ \t]*)?({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{CLOCK}[ \t]*(?:s|秒)?)[ \t]*$',
+    re.I | re.M,
+)
+SCRIPT_TAIL = re.compile(r'^[ \t]*【(?:全片\s*(?:AI\s*)?(?:影片)?生成(?:限制|規則)|本集核心精神)】[ \t]*$', re.I | re.M)
+DIVIDER = re.compile(r'^[ \t]*(?:[━─═—-]{3,}|\*{3,})[ \t]*$', re.M)
 CHAPTER = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?第[一二三四五六七八九十百\d]+幕[^\r\n]*$', re.M)
 
 def script_rows(story):
-    return list(ACT.finditer(story)) or list(PART.finditer(story))
+    titled = {row.start(): row for row in TITLED_ACT.finditer(story)}
+    return [titled.get(row.start(), row) for row in ACT.finditer(story)] or list(PART.finditer(story))
 
 def _part_body(text):
     chapter = CHAPTER.search(text)
@@ -30,6 +40,12 @@ def _spoken(part):
     role = None
     waiting = None
     locked = []
+    # Inline source stage directions stay unchanged; only add exact speaker locks.
+    audio = re.compile(r'^\s*Audio\s*[：:]\s*\[\s*(S[1-8])\s*[｜|][^\]]*\]\s*「([^」]+)」', re.I | re.M)
+    for match in audio.finditer(part):
+        entry = dict(role=match[1].upper(), line=match[2])
+        if entry not in locked:
+            locked.append(entry)
     for line in (line.strip() for line in part.splitlines() if line.strip()):
         if waiting and (quote := QUOTE.fullmatch(line)):
             locked.append(dict(role=waiting, line=quote[1]))
@@ -64,6 +80,8 @@ def _stamp(value):
     return f'{mins:02d}:{whole:02d}' + (f'.{frac:03d}'.rstrip('0') if frac else '')
 
 def parse(story, cap, previous=(), default_length=None):
+    if trailer := SCRIPT_TAIL.search(story):
+        story = story[:trailer.start()]
     rows = script_rows(story)
     chinese = bool(rows and rows[0].re is PART)
     if not rows:
@@ -77,7 +95,7 @@ def parse(story, cap, previous=(), default_length=None):
         if int(row[1]) != no:
             raise ValueError(f'這桌下一段應是 ACT{no:02d}；請從該段貼起，或把完整稿從 ACT01 貼上。')
         start, trailer = row.end(), (rows[index + 1].start() if index + 1 < len(rows) else len(story))
-        body = story[start:trailer].strip()
+        body = DIVIDER.sub('', story[start:trailer]).strip()
         if chinese:
             body = _part_body(body)
         headings = list(SHOT.finditer(body))
@@ -87,14 +105,19 @@ def parse(story, cap, previous=(), default_length=None):
                     for i, h in enumerate(headings)]
         if any(not part for part in payloads) or [int(h[1]) for h in headings] != list(range(1, len(headings)+1)):
             raise ValueError(f'ACT{no:02d} 的 SHOT 缺內容或編號未連續。')
-        if chinese and not headings:
+        if headings:
+            intro = body[:headings[0].start()].strip()
+            if intro:
+                payloads[0] = intro + '\n\n' + payloads[0]
+        elif chinese:
             payloads = [body]
         ranges = [_range(h[2]) if h[2] else None for h in headings] or [None]
         known = [r for r in ranges if r]
         first = known[0][0] if known else 0
         offset = cursor if cursor and first == cursor else 0
         valid_ends = [end-offset for _,end in known if end is not None]
-        act_range = _range(row[2]) if row[2] else (cursor, None)
+        label = row[3] if row.re is TITLED_ACT else row[2]
+        act_range = _range(label) if label else (cursor, None)
         a, b = act_range
         if a != cursor and (chinese or a != 0):
             raise ValueError(f'ACT{no:02d} 與上一段不連續。')
@@ -123,7 +146,10 @@ def parse(story, cap, previous=(), default_length=None):
         if end > 300:
             raise ValueError('全片最多 5 分鐘。')
         windows.append({'start':cursor,'end':end})
-        ending = next((line.strip() for line in reversed(payloads[-1].splitlines()) if line.strip()), '')
-        acts.append({'title':(row[3].strip() if chinese and row[3] else f'原稿 ACT{no:02d}'), 'shots':shots, 'ending':ending[:360]})
+        ending_hint = re.search(r'^[ \t]*(?:段尾接續|銜接)[：:]\s*([^\r\n]+(?:\r?\n[^\r\n]+)*)', payloads[-1], re.M)
+        ending = (' '.join(ending_hint[1].split()) if ending_hint else
+                  next((line.strip() for line in reversed(payloads[-1].splitlines()) if line.strip()), ''))
+        title = row[2] if row.re is TITLED_ACT else row[3] if chinese else None
+        acts.append({'title':title.strip() if title else f'原稿 ACT{no:02d}', 'shots':shots, 'ending':ending[:360]})
         cursor = end
     return windows, acts

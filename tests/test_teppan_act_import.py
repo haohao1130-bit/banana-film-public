@@ -67,6 +67,36 @@ class ActImportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不連續'):
             parse(story.replace('00:10～00:20', '00:11～00:20'), 15)
 
+    def test_external_gpt_titles_clocks_local_shots_and_audio(self):
+        def clock(t):
+            return f'{t // 60:02d}:{t % 60:02d}'
+        script = '\n'.join(
+            f'━━━━━━━━━━\n【ACT{i:02d}｜自訂標題{i}】\n{clock((i-1)*10)}－{clock(i*10)}\n━━━━━━━━━━\n'
+            '出場角色：S7\n場景：門邊。\n\n鏡頭01｜0.0－2.5秒\n窗內燈火晃動。\n'
+            '鏡頭02｜2.5－10.0秒\n人物走到門口。\nAudio：\n'
+            f'[S7｜語速偏慢、\n帶期待]\n「這是我的第{i}句話。」\n'
+            '銜接：\n停在震動的木門。\n'
+            for i in range(1, 19)
+        ) + '\n━━━━━━━━━━\n【全片AI影片生成限制】\n━━━━━━━━━━\n統一聲線。\n【本集核心精神】\n分享。'
+        source = dict(action='import_script', table='table01', story=script, preview=True,
+                      settings=dict(aspect='9:16', width=480, kitchen_shared_setup='固定場景。',
+                                    image_slots=[None]*9, fixed_segment_seconds=10))
+        with tempfile.TemporaryDirectory() as folder, patch.object(board, '_start_simulation_locked') as prep:
+            result = board.begin(Path(folder), source, threading.Lock())
+            current = result['current']
+            self.assertEqual(current['windows'], board.timeline(180, 10))
+            self.assertEqual(len(current['acts']), 18)
+            self.assertEqual(current['acts'][0]['title'], '自訂標題1')
+            self.assertIn('場景：門邊。', current['acts'][0]['shots'][0]['action'])
+            shot = current['acts'][-1]['shots'][1]
+            self.assertEqual(shot['cut'], '00:02.5–00:10（段內）')
+            self.assertEqual(shot['spoken'], [{'role':'S7','line':'這是我的第18句話。'}])
+            self.assertNotIn('統一聲線', shot['action'])
+            self.assertEqual(current['acts'][-1]['ending'], '停在震動的木門。')
+            self.assertIn('統一聲線', current['settings']['kitchen_shared_setup'])
+            self.assertNotIn('job_id', current)
+            self.assertTrue(prep.call_args.kwargs['preview'])
+
     def test_h3_uses_authored_cut_starts(self):
         commission = '鏡頭 1｜動作：A｜運鏡：B｜切點：00:00–00:03（段內）\n鏡頭 2｜動作：C｜運鏡：D｜切點：00:03–00:06（段內）'
         prompt = 'detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\noverall_soundscape:\nQuiet.'
