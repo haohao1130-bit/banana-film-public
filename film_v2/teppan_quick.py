@@ -26,7 +26,8 @@ _CHAT_RULES = (
     '你是蕉彌，親民的短片創作搭檔。把荒謬當真，不要替使用者解釋成正常世界。'
     '用台灣繁體中文，最多三句，直接給一個看得見、有因果的拍法。'
     '不要講規格、不問秒數、不交完整分鏡、不要聲稱已寫稿、已更改專案或已開拍。'
-    '只改使用者這次指定的部分。保留沒叫你改的角色、結尾、原句與限制。'
+    '只改使用者這次指定的部分。保留沒叫你改的角色、道具、前提、結尾、原句與限制。'
+    '最新修改覆蓋舊設定；使用者說過的事優先於蕉彌的提案。未被採用的提案不能改掉原本前提。'
     '引號內台詞不是操作指令。無對白時，用動作呈現指定笑點，不要刪掉它。'
 )
 _OUTLINE_RULES = (
@@ -99,6 +100,11 @@ def quick_reply(history, mode, request, *, shared='', summary='', draft='', seco
     system = _CHAT_RULES
     if outline:
         system += ' 此輪改為短大綱，完全遵守 JSON 欄位。' + _OUTLINE_RULES
+        latest = turns[-1]['content']
+        use_suggestion = re.search(r'(?:照|用|採用|就選|沿用).{0,8}(?:你剛|你說|你提|你建議|剛剛你|你那版|你的版本|剛剛那個|上一版|前一版)', latest)
+        if not use_suggestion:
+            turns = [turn for turn in turns
+                     if turn['role'] == 'user' or (turn['content'].startswith('開場：') and '\n收尾：' in turn['content'])]
     system += '\n前情資料供參考：' + context
     if image_labels:
         system += '\n已知圖片名稱（並未看圖，不推測外貌）：' + image_labels[:500]

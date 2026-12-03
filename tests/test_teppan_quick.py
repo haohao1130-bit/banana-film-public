@@ -37,3 +37,14 @@ class QuickTeppanTests(unittest.TestCase):
         actual = quick_reply([{'role':'user','content':'看大綱'}], 'outline', fake)
         self.assertIn('原本的故事還在', actual['reply'])
         self.assertIsNone(actual['shooting'])
+
+    def test_outline_ignores_unaccepted_brainstorm_but_keeps_user_premise(self):
+        history = [{'role':'user','content':'客人拿著空衣架'},
+                   {'role':'assistant','content':'不如客人拿一整箱影子進來'},
+                   {'role':'user','content':'先看大綱'}]
+        def fake(path, payload):
+            turn_text = [m['content'] for m in payload['messages'] if m['role'] != 'system']
+            self.assertIn('客人拿著空衣架', turn_text)
+            self.assertNotIn('不如客人拿一整箱影子進來', turn_text)
+            return {'choices':[]}
+        quick_reply(history, 'outline', fake)
