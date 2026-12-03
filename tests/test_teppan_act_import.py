@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from film_v2 import teppan_storyboard as board
 from film_v2.teppan_act_import import parse
-from film_v2.teppan_h3 import pin_imported_cuts
+from film_v2.teppan_h3 import _locked_lines, pin_imported_cuts
 
 
 SOURCE = """ACT01｜00:00–00:15
@@ -57,3 +57,11 @@ class ActImportTest(unittest.TestCase):
         commission = '鏡頭 1｜動作：A｜運鏡：B｜切點：00:00–00:03（段內）\n鏡頭 2｜動作：C｜運鏡：D｜切點：00:03–00:06（段內）'
         prompt = 'detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\noverall_soundscape:\nQuiet.'
         self.assertIn('[Shot 2] At 00:03.000, B', pin_imported_cuts(prompt, commission))
+
+    def test_chain_validation_uses_writer_picture_namespace(self):
+        seg = {'index': 1, 'director_plan': {'event': '鏡頭 1｜動作：他開口｜運鏡：近景｜切點：0秒\n指定對白：S1：「先吃兩串吧？」'}}
+        job = {'request': {'mode': 'chain', 'sound_mode': 'dialogue'}, 'shared_setup': '<Picture 1>＝楊過＝S1'}
+        self.assertEqual(_locked_lines(job, seg)[0]['reference'], '<Picture 2>')
+        self.assertEqual(_locked_lines(job, dict(seg,index=0))[0]['reference'], '<Picture 1>')
+        job['request']['mode'] = 'chain5'
+        self.assertEqual(_locked_lines(job, seg)[0]['reference'], '<Picture 1>')

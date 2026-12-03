@@ -116,10 +116,17 @@ def _known_names(job, seg, prompt=''):
 def _locked_lines(job, seg):
     if job['request'].get('sound_mode') == 'ambient':
         return []
-    return authored_dialogue(
-        seg['director_plan']['event'],
-        seg.get('fixed_reference_settings') or job.get('shared_setup') or '',
-    )
+    brief = seg['director_plan']['event']
+    fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
+    if (job['request'].get('mode') == 'chain' and previous_clip_index(seg) is not None
+            and not opens_with_cut(job, seg)):
+        # write_prompt has reserved Picture 1 for the previous clip's end frame.
+        # Validate the completed/cached prompt in exactly that picture namespace.
+        picture = re.compile(r'<Picture (\d+)>')
+        shifted = lambda m: f'<Picture {int(m[1]) + 1}>'
+        brief = picture.sub(shifted, brief)
+        fixed = picture.sub(shifted, fixed)
+    return authored_dialogue(brief, fixed)
 
 
 def pin_imported_cuts(prompt, commission):
