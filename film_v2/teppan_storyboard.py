@@ -44,6 +44,20 @@ def status(root, table):
                 data['state'] = 'interrupted'
             elif previous:
                 return dict(previous, state='writing', error='')
+        if data and data['current'].get('test_job_id'):
+            from banana_mv import server as app
+            try:
+                job = app.read_state(data['current']['test_job_id'])
+                if not job.get('prompt_test') or job['request'].get('storyboard_version') != data['current']['version']:
+                    raise ValueError('模擬稿件版本不符。')
+                state = job['status']
+                if state in ('planning_story', 'preparing_h3', 'running', 'simulating_render') and not app.GPU_LOCK.locked():
+                    state = 'interrupted'
+                data['simulation'] = {'status': state, 'error': job.get('error'), 'prep': job.get('h3_prep', {}),
+                                      'acts': [{'prompt': s.get('prompt'), 'render': s.get('simulated_render')}
+                                               for s in job.get('segments', [])]}
+            except (OSError, ValueError, KeyError):
+                data['simulation'] = {'status': 'interrupted', 'error': '模擬工作資料無法讀取。', 'prep': {}, 'acts': []}
         return data
 
 
@@ -111,6 +125,16 @@ def _parse_authored_draft(story, windows):
                 ending_note = re.sub(r'^(?:段尾接續|接續|交棒)[：:]\s*', '', ln).strip()
                 continue
             clean = re.sub(r'^[-*•]\s*|^鏡頭\s*\d+\s*', '', ln).strip()
+            voice = re.fullmatch(r'(S[1-8])\s*[：:]\s*(.{1,120})', clean, re.I)
+            if voice and shots:
+                line = voice[2].strip()
+                if line.startswith(('「','『','“','"')) and line.endswith(('」','』','”','"')):
+                    line = line[1:-1]
+                spoken = f'{voice[1].upper()}：「{line}」'
+                if len(shots[-1]['action']) + len(spoken) + 1 > 500:
+                    return None
+                shots[-1]['action'] = shots[-1]['action'].rstrip('。 ') + '。' + spoken
+                continue
             parts = [p.strip() for p in re.split(r'[｜|]', clean) if p.strip()]
             if len(parts) >= 2 and re.search(r'\d+:\d+', parts[0]):
                 cut_str = parts[0]
@@ -292,6 +316,30 @@ def _run(root, table, data, gpu_lock, outline_only):
             finally:
                 RUNNING.discard(table)
                 gpu_lock.release()
+            if data['state'] == 'ready' and data['current'].get('prompt_test'):
+                _start_simulation_locked(root, table, data)
+
+
+def _start_simulation_locked(root, table, data):
+    from banana_mv import film
+    plan = data['current']
+    if not plan.get('prompt_test') or data['state'] != 'ready' or plan.get('job_id'):
+        raise ValueError('只有完整的試寫分鏡才能啟動模擬。')
+    if plan.get('test_job_id'):
+        from banana_mv import server as app
+        try:
+            job = app.read_state(plan['test_job_id'])
+        except (OSError, ValueError):
+            job = None
+        if job and (job.get('status') == 'simulation_ready' or app.GPU_LOCK.locked()):
+            return
+    try:
+        job = film.start(build_request(plan), prompt_test=True)
+        plan['test_job_id'] = job['id']
+        data.pop('test_error', None)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+        data['test_error'] = str(error)
+    _write(root, table, data)
 
 
 def begin(root, body, gpu_lock):
@@ -303,6 +351,11 @@ def begin(root, body, gpu_lock):
             raise ValueError('正在寫這桌的分鏡。')
         if existing and existing['state'] == 'writing' and existing.get('previous'):
             existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
+        if action == 'simulate':
+            if not existing or body.get('version') != existing['current']['version']:
+                raise ValueError('請打開目前的試寫分鏡。')
+            _start_simulation_locked(root, table, existing)
+            return status(root, table)
         if action == 'stale':
             if existing and existing['state'] in ('outlined', 'ready'):
                 existing['state'] = 'stale'
@@ -329,6 +382,7 @@ def begin(root, body, gpu_lock):
                     raise ValueError('鏡次不正確。')
                 plan['revision'] = {'act': act, 'shot': shot, 'instruction': _text(body.get('instruction'), 2000)}
                 plan.pop('job_id', None)
+                plan.pop('test_job_id', None)
             elif action == 'start':
                 settings = dict(body['settings'])
                 settings.pop('prompt', None)
@@ -336,7 +390,10 @@ def begin(root, body, gpu_lock):
                 raw_story = body.get('story')
                 if not isinstance(raw_story, str) or not raw_story.strip() or len(raw_story) > 12000:
                     raise ValueError('分鏡欄位空白或過長。')
-                plan = {'story': raw_story.strip(), 'outline': '', 'acts': [],
+                prompt_test = body.get('prompt_test', False)
+                if type(prompt_test) is not bool:
+                    raise ValueError('試寫模式須為勾選值。')
+                plan = {'story': raw_story.strip(), 'outline': '', 'acts': [], 'prompt_test': prompt_test,
                         'settings': settings, 'windows': timeline(settings['max_seconds'], settings['segment_seconds'])}
             else:
                 raise ValueError('未知的分鏡操作。')
@@ -347,7 +404,8 @@ def begin(root, body, gpu_lock):
         if not gpu_lock.acquire(blocking=False):
             raise ValueError('GPU 正忙，請等目前的工作完畢。')
         try:
-            outline_only = action == 'start' or (action == 'resume' and data.get('outline_only', False))
+            outline_only = ((action == 'start' and not data['current'].get('prompt_test'))
+                            or (action == 'resume' and data.get('outline_only', False)))
             data.update(state='writing', error='', outline_only=outline_only)
             _write(root, table, data)
             RUNNING.add(table)
@@ -389,6 +447,8 @@ def cook(root, body, start):
         if not data or data['state'] != 'ready' or body.get('version') != data['current']['version']:
             raise ValueError('請確認目前已完成的分鏡版本。')
         plan = data['current']
+        if plan.get('prompt_test'):
+            raise ValueError('這是試寫分鏡，沒有送出 H3。正式拍攝請使用一般分鏡。')
         if plan.get('job_id'):
             return {'id': plan['job_id']}
         req = build_request(plan)

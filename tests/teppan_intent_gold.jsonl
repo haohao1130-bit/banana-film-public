@@ -1,0 +1,34 @@
+{"id":"teppan-intent-01","utterance":"粗CUE：拍一段椅子舞","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-02","utterance":"粗 CUE：西索說「跟得上嗎？」然後轉椅子","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-03","utterance":"蕉彌，幫我拍西索扭一下","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-04","utterance":"我要拍西索和酷洛洛先對到眼","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-05","utterance":"拍一部舞蹈短片，三段各六秒","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-06","utterance":"先出個提示詞 分鏡 大概 我看看","state":"empty","action":"preview"}
+{"id":"teppan-intent-07","utterance":"先看分鏡，幫我拍西索跳舞","state":"empty","action":"preview"}
+{"id":"teppan-intent-08","utterance":"給我看一下提示詞","state":"empty","action":"preview"}
+{"id":"teppan-intent-09","utterance":"分鏡給我看，覺得好再說","state":"empty","action":"preview"}
+{"id":"teppan-intent-10","utterance":"只寫稿，不拍","state":"empty","action":"preview"}
+{"id":"teppan-intent-11","utterance":"粗CUE：西索說「先看分鏡啦」然後翻腕","state":"empty","action":"draft_and_shoot"}
+{"id":"teppan-intent-12","utterance":"先聊，開拍需要什麼？","state":"empty","action":"chat"}
+{"id":"teppan-intent-13","utterance":"你覺得這邊開拍比較好嗎？","state":"ready","action":"chat"}
+{"id":"teppan-intent-14","utterance":"「直接開拍」這句台詞好不好？","state":"ready","action":"chat"}
+{"id":"teppan-intent-15","utterance":"開拍","state":"ready","action":"shoot_current"}
+{"id":"teppan-intent-16","utterance":"來吧 直接開拍  開拍","state":"ready","action":"shoot_current"}
+{"id":"teppan-intent-17","utterance":"蕉彌，那就直接開拍吧！","state":"ready","action":"shoot_current"}
+{"id":"teppan-intent-18","utterance":"好，這版可以拍了","state":"ready","action":"shoot_current"}
+{"id":"teppan-intent-19","utterance":"就照這版拍","state":"ready","action":"shoot_current"}
+{"id":"teppan-intent-20","utterance":"開拍","state":"outlined","action":"finish_draft_and_shoot"}
+{"id":"teppan-intent-21","utterance":"不要開拍，我再想想","state":"ready","action":"chat"}
+{"id":"teppan-intent-22","utterance":"開拍","state":"stale","action":"blocked"}
+{"id":"teppan-intent-23","utterance":"開拍","state":"empty","action":"blocked"}
+{"id":"teppan-intent-24","utterance":"開拍","state":"completed","action":"blocked"}
+{"id":"teppan-intent-25","utterance":"延續上一段劇情，接下來走低機位","state":"completed","action":"append"}
+{"id":"teppan-intent-26","utterance":"接上一段就好，換酷洛洛說「不要開拍」","state":"completed","action":"append"}
+{"id":"teppan-intent-27","utterance":"下一段換酷洛洛跳 Popping","state":"completed","action":"append"}
+{"id":"teppan-intent-28","utterance":"第二段：兩人繼續尬舞","state":"completed","action":"append"}
+{"id":"teppan-intent-29","utterance":"續拍下一段","state":"empty","action":"blocked"}
+{"id":"teppan-intent-30","utterance":"先出分鏡我看看，下一段要轉圈","state":"completed","action":"preview"}
+{"id":"teppan-intent-31","utterance":"改成拍椅子舞，不要鋼管","state":"completed","action":"retake"}
+{"id":"teppan-intent-32","utterance":"只改 ACT03 第2鏡，其他不要動","state":"ready","action":"scoped_edit"}
+{"id":"teppan-intent-33","utterance":"粗 CUE：不要直接開拍，先看稿","state":"empty","action":"preview"}
+{"id":"teppan-intent-34","utterance":"先不開拍，稿先留著","state":"ready","action":"chat"}

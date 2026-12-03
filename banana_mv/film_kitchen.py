@@ -161,6 +161,8 @@ def update(body, action):
     started = False
     try:
         job = app.read_state(body['id'])
+        if job.get('prompt_test'):
+            raise ValueError('這是製片模擬，不可開拍、重拍或上菜。')
         kitchen = job.get('kitchen')
         paused_repeat = (action == 'repeat' and job['status'] in ('error', 'cancelled', 'interrupted')
                          and kitchen and not kitchen.get('serving'))
@@ -249,6 +251,8 @@ def commit_pending(job, indices):
 
 
 def _require_kitchen_idle(job):
+    if job.get('prompt_test'):
+        raise ValueError('製片模擬不可觸發任何正式製作動作。')
     kitchen = job.get('kitchen')
     if not kitchen or kitchen.get('serving'):
         raise ValueError('請從還在試菜的鐵板燒專案操作。')

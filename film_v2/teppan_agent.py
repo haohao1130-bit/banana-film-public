@@ -419,8 +419,9 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
         '你是「蕉彌鐵板燒」片場的 27B 電影級總導演兼武術/攝影指導（注意：「蕉彌鐵板燒」只是軟體代號，'
         '除非使用者明確要拍料理或餐廳，否則嚴禁把場景設在鐵板燒、廚房或餐廳！）。\n'
         '核心鐵律：\n'
-        '1. 【硬體規格絕對服從】：本機是 RTX 5070 12GB 專用煉片系統，原生支援 480p（最長 15s/段）與 576p/720p（最長 10s/段），'
-        '成片後另有獨立 2K 升頻。使用者給什麼解析度（如 480p）、比例、總秒數、每段秒數、步數，100% 照單全收寫進【規格】！'
+        '1. 【拍攝規格】有經驗證的拍攝規格時，那份資料是唯一來源，不自行猜測數值。'
+        '有分段時間表時，逐行照用，不拆分、不合併。只有 auto 總長才自行提議秒數。'
+        '所有回覆和分鏡用繁體中文（台灣），包括【規格】與【共同設定】欄位。'
         '嚴禁建議改 1080p、嚴禁批評 480p 有噪點或鬼影、更嚴禁把「480p 噪點／低畫質」寫進畫風！畫風永遠寫高質感電影光影與真實物理細節。\n'
         '2. 【真視覺觀察與場景美學】：若附有 @圖片1～@圖片8（目前桌上圖片：' + (slots_summary or '尚未指定') + '），'
         '必須根據圖片中人物的真實性別、髮型、服裝剪裁、刺繡圖騰與配件（如佛珠、流蘇、外套、鞋款）來描寫動作與物理慣性，嚴禁憑角色名字瞎猜！'
@@ -436,7 +437,7 @@ def chat(history, *, slots_summary='', seed=42, kitchen_setup=None, summary='',
             '\n以下為目前點單欄位設定：\n' + kitchen_setup + auto_guide +
             '\n【拍攝稿交付格式契約】：'
             '\n- 先寫 1 句 40 字內的俐落確認，接著換行用獨立行 ```draft 與 ``` 包住完整拍攝稿。'
-            '\n- 第一行固定寫：「【規格】：480p, 9:16, 30s (10s/段), 8 步」（數值嚴格依使用者要求與目前設定填寫）。'
+            '\n- 若本輪為只討論，禁止輸出稿件。若交稿，第一行寫「【規格】：解析度, 比例, 總秒數 (分段上限/段), 步數」，每個數字直接取自本輪經驗證設定，勿套例子。'
             '\n- 接著寫獨立一行「【共同設定】」，列出 @圖片N＝角色＝SN 綁定與真實外觀重點、聲線設定、具體電影級場景、光影與環境動態（無台詞打鬥請註明無對白，只保留環境風聲、衣袍破風、拳腳接觸與呼吸勁響，勿讓角色亂開口說話；若有台詞則標明 S1/S2 台詞）。'
             '\n- 分段標題獨立成行，用全片絕對時間，例如「【0:00 - 0:10】 — 起勢：山風欲來」、「【0:10 - 0:20】 — 聽橋：連消帶打」、「【0:20 - 0:30】 — 破陣：寸勁定乾坤」。從 0:00 開始連續不重疊，最後等於全片總秒數。'
             '\n- 每段內安排 3～4 個精準鏡頭，每鏡寫明段內時間、焦段機位運動、角色或物件的具體位移與互動因果、服裝配件與風塵光影物理反應，並在動作進行中切鏡（Match-on-Action），中間段段尾停在未完成的動勢交棒給下一段第一鏡無縫接續！'
@@ -591,12 +592,50 @@ def kitchen_chat(body, progress=lambda phase: None):
         raise ValueError('單次點單最多 30000 字。')
     current = [{'role': turn['role'], 'content': turn['content']} for turn in history]
     slot_images = resolve_slot_images(body.get('image_slots'), body.get('_local_image_paths'))
+    shot = None
+    chat_only = False
+    raw_slots = body.get('image_slots')
+    slots = raw_slots if isinstance(raw_slots, list) else []
+    context = {}
+    if 'shooting' in body:
+        from film_v2.teppan_specs import shooting_settings, shooting_context
+        try:
+            shot, chat_only = shooting_settings(body['shooting'], current[-1]['content'])
+            context = shooting_context(shot, chat_only, slots)
+        except ValueError as error:
+            return {'reply': str(error), 'draft_status': 'clarify', 'shooting': None,
+                    'trace': [], 'diagnostics': {'setting_conflict': True}}
     setup = json.dumps({
+        **context,
         '共同設定': str(body.get('shared', '')),
         '預載組合': str(body.get('preset', ''))[:200],
         '畫面比例': str(body.get('aspect', '')),
         '目前秒數': str(body.get('seconds', 'auto'))[:20],
         '當前待開炒稿': str(body.get('draft', '')),
     }, ensure_ascii=False)
-    return chat(current, slots_summary=str(body.get('slots_summary', ''))[:1200], kitchen_setup=setup,
-                summary=str(body.get('summary', ''))[:12000], slot_images=slot_images, progress=progress)
+    result = chat(current, slots_summary=str(body.get('slots_summary', ''))[:1200], kitchen_setup=setup,
+                  summary=str(body.get('summary', ''))[:12000], slot_images=slot_images, progress=progress)
+    if shot is not None:
+        from film_v2.teppan_specs import finalize_chat
+        reply, status, shooting = finalize_chat(result['reply'], shot, chat_only, slots, current[-1]['content'])
+        if status == 'clarify' and reply.startswith(('這次分鏡時間沒有對上','這次分鏡的每段時間','這次分鏡缺少可拍')):
+            # One constrained repair: retain the user's story, the previous
+            # saved draft and settings; only repair the output structure.
+            fix = ('修復你剛才的稿件格式。故事、人物、圖片綁定不變。'
+                   '只在 ACT 標題用【mm:ss - mm:ss】，完全照拍攝設定的分段時間表；'
+                   'ACT 內的鏡頭時間用 [mm:ss - mm:ss]，不要用【】。'
+                   '每個 ACT 至少一條實際鏡頭，重交完整 draft 區塊，不要開拍。')
+            recovery_context = setup + '\n上一輪交稿修復要求：' + fix
+            try:
+                retry = chat(current, slots_summary=str(body.get('slots_summary',''))[:1200],
+                             kitchen_setup=recovery_context, summary=str(body.get('summary',''))[:12000],
+                             slot_images=slot_images, progress=progress)
+                repaired, second_status, second_shooting = finalize_chat(
+                    retry['reply'], shot, chat_only, slots, current[-1]['content'])
+                if second_status == 'draft':
+                    result, reply, status, shooting = retry, repaired, second_status, second_shooting
+                result.setdefault('diagnostics', {})['draft_format_repair'] = second_status
+            except (ValueError, RuntimeError, OSError):
+                result.setdefault('diagnostics', {})['draft_format_repair'] = 'failed'
+        result.update(reply=reply, draft_status=status, shooting=shooting)
+    return result

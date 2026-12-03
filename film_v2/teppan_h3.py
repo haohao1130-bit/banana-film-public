@@ -20,8 +20,12 @@ from film_v2 import teppan_agent as agent
 WRITER_ID = 'bonsai27b-h3-batch-v1'
 _CJK = re.compile(r'[\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
-_SHOT = re.compile(r'\[Shot\s+\d+\]')
-_AUTHORED_SHOT = re.compile(r'鏡頭\s+\d+\s*[｜|]')
+_SHOT = re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
+_AUTHORED_SHOT = re.compile(r'^[ \t]*鏡頭[ \t]+([0-9]+)[ \t]*[｜|]', re.M)
+_H3_SHOT_BODY = re.compile(
+    r'^[ \t]*detailed_description[ \t]*:[ \t]*(.*?)^[ \t]*overall_soundscape[ \t]*:',
+    re.M | re.S,
+)
 
 
 def _jpeg_data_url(image):
@@ -34,7 +38,10 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
     """Reuse the already warm Bonsai llama-server, not the chat agent's tool loop."""
     instructions = (
         '\nH3 DELIVERABLE CONTRACT: Return ONLY the six native H3 sections, with '
-        'the English field names in canonical order and [Shot N] markers. '
+        'the English field names in canonical order. Start each real shot on its own '
+        'line with [Shot N] in detailed_description, in order starting from 1. '
+        'Ordinary role labels and descriptions must be English, even if the source is Chinese. '
+        'With no attached reference, describe the visual in words and do not invent Picture tags. '
         'Translate the approved event into observable English blocking, motion, camera '
         'and sound. Do not invent, remove or reassign any shots, characters, dialogue, '
         'props, cut points or outcomes. Replace abstract choreography and technical '
@@ -82,7 +89,7 @@ def complete_bonsai(system, parts):
     return result
 
 
-def _known_names(job, seg):
+def _known_names(job, seg, prompt=''):
     fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
     names = {m.group(1) for m in re.finditer(
         r'(?m)^\s*<Picture\s+\d+>\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
@@ -90,6 +97,19 @@ def _known_names(job, seg):
     names.update(m.group(1) for m in re.finditer(
         r'(?m)^\s*S[1-8]\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
     ))
+    # An unbound textual actor can also be identified by the same short label
+    # in the approved setup, the ACT itself, and a canonical subject definition.
+    # This permits only that exact label, not arbitrary CJK prose.
+    definitions = re.split(r'^[ \t]*summary[ \t]*:', prompt, maxsplit=1, flags=re.M)[0]
+    event = seg.get('director_plan', {}).get('event', '')
+    labels = re.findall(
+        r'^[ \t]*<Subject[ \t]+[0-9]+>[ \t]+(?:is[ \t]+|[—:][ \t]*)'
+        r'([\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af・·]{1,12})(?=[ \t,，:：；;。\n]|$)',
+        definitions, re.M | re.I,
+    )
+    for label in labels:
+        if label in event and re.search(re.escape(label) + r'(?=[ \t,，:：；;。=\n]|$)', fixed):
+            names.add(label)
     return names
 
 
@@ -107,10 +127,14 @@ def validate_generated(prompt, job, seg, locks=None):
     from banana_mv import film
 
     validate_h3_sections(prompt)
-    film.validate_film_format(prompt, seg['seconds'], job['request']['sound_mode'])
+    film.validate_film_format(prompt, seg['seconds'], job['request']['sound_mode'], shot_headings_only=True)
     locks = _locked_lines(job, seg) if locks is None else locks
     validate_authored_dialogue(prompt, locks)
-    if len(_SHOT.findall(prompt)) != len(_AUTHORED_SHOT.findall(seg['director_plan']['event'])):
+    # Subject definitions and prose may refer to [Shot N] without declaring a shot.
+    expected = [int(value) for value in _AUTHORED_SHOT.findall(seg['director_plan']['event'])]
+    body = _H3_SHOT_BODY.search(prompt)
+    delivered = [int(value) for value in _SHOT.findall(body[1])] if body else []
+    if not expected or expected != list(range(1, len(expected) + 1)) or delivered != expected:
         raise ValueError('27B H3 鏡數和已確認中文分鏡不同，不得合鏡或擅自增鏡。')
     if (job['request'].get('mode') == 'chain'
             and previous_clip_index(seg) is not None and not opens_with_cut(job, seg)):
@@ -123,12 +147,13 @@ def validate_generated(prompt, job, seg, locks=None):
                 _CJK.search(lock['line']) and lock['line'] in match[1] for lock in locks):
             raise ValueError('27B 產生未經指定的中文台詞；不允許自行新增或翻譯台詞。')
     prose = _DIALOGUE.sub('', prompt)
-    for name in sorted(_known_names(job, seg), key=len, reverse=True):
+    for name in sorted(_known_names(job, seg, prompt), key=len, reverse=True):
         prose = prose.replace(name, '')
     conflict = _CJK.search(prose)
     if conflict:
         raise ValueError('H3 英文稿含中文導演描述（僅原角色名與指定 <d> 台詞可保留）：'
-                         + prose[max(0, conflict.start()-14):conflict.start()+25])
+                         + prose[max(0, conflict.start()-14):conflict.start()+25]
+                         + ' Use the English role description and stable <Subject N> in all sections; do not repeat the rejected Chinese phrase.')
 
 
 def _fingerprint(job, seg, originals, hashes, guide_hash):
@@ -171,6 +196,13 @@ def prepare_all(job, cfg, originals, write_prompt):
     from banana_mv import film_kitchen
     from banana_mv.comfy import check_cancelled
 
+    def check():
+        if job.get('prompt_test'):
+            if job['id'] in app.CANCEL:
+                raise InterruptedError('製片模擬已停止。')
+        else:
+            check_cancelled(cfg)
+
     attempt = film_kitchen.latest(job)
     indices = attempt.get('clips', [])
     if not indices or len(set(indices)) != len(indices):
@@ -209,8 +241,11 @@ def prepare_all(job, cfg, originals, write_prompt):
     try:
         agent.ensure_bonsai_warm()
         for seg in segments:
-            check_cancelled(cfg)
+            check()
             index = seg['index']
+            if job.get('prompt_test'):
+                job['h3_prep']['current_act'] = index + 1
+                app.write_state(job)
             prompt_file = work / f'{index:02d}_prompt_v1.txt'
             receipt_file = work / f'{index:02d}_prompt_27b.json'
             fingerprint = _fingerprint(job, seg, originals, hashes, guide_hash)
@@ -246,9 +281,11 @@ def prepare_all(job, cfg, originals, write_prompt):
                 })
             seg.pop('refresh_prompt', None)
             seg.pop('force_thinking', None)
+            if job.get('prompt_test'):
+                seg['prompt'] = prompt
             job['h3_prep']['completed'] += 1
             app.write_state(job)
-        check_cancelled(cfg)
+        check()
         _unload_verified()
         success = True
         job['h3_prep']['status'] = 'ready'

@@ -251,14 +251,17 @@ def validate_manual_sound(text, seconds, sound_mode):
 
 
 _SHOT_MARK=re.compile(r'\[Shot\s+(\d+)\]')
+_SHOT_HEADING=re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
+_SHOT_HEADING_PREFIX=re.compile(r'^[ \t]*\[Shot\b', re.M)
 _SHOT_AT=re.compile(r'\s*At\s+(\d{2}):(\d{2})\.(\d{3})\s*,?')
 
 
-def fill_shot_times(text,seconds):
+def fill_shot_times(text,seconds,*,shot_headings_only=False):
     """9B 偶爾漏寫某一鏡的「At MM:SS.mmm」：取前後兩鏡時間的中點補上，不整段退稿。"""
     head,sep,rest=text.partition('detailed_description:')
     body,tail=(rest.split('overall_soundscape:',1)+[''])[:2] if sep else (text,'')
-    shots=list(_SHOT_MARK.finditer(body))
+    marker=_SHOT_HEADING if shot_headings_only else _SHOT_MARK
+    shots=list(marker.finditer(body))
     if len(shots)<2:return text
     times=[]
     for index,match in enumerate(shots):
@@ -285,18 +288,20 @@ def fill_shot_times(text,seconds):
     return head+sep+body+('overall_soundscape:'+tail if sep and 'overall_soundscape:' in rest else tail) if sep else body
 
 
-def validate_film_format(text,seconds,sound_mode):
+def validate_film_format(text,seconds,sound_mode,*,shot_headings_only=False):
     """Deterministic MiniMax H3 format checks; no plot or camera-style judgement."""
-    text=fill_shot_times(text,seconds)
+    text=fill_shot_times(text,seconds,shot_headings_only=shot_headings_only)
     if text.lstrip().startswith('subject_definitions:'):
         from banana_mv.direction_contract import validate_h3_sections
         validate_h3_sections(text)
     body=(text.split('detailed_description:',1)[1].split('overall_soundscape:',1)[0]
           if 'detailed_description:' in text else text)
-    shots=list(re.finditer(r'\[Shot\s+(\d+)\]',body))
+    marker=_SHOT_HEADING if shot_headings_only else _SHOT_MARK
+    shots=list(marker.finditer(body))
     if not shots:
         raise ValueError('缺少 MiniMax H3 [Shot 1] 分鏡標記。')
-    if len(re.findall(r'\[Shot\b',body))!=len(shots):
+    marker_prefix=_SHOT_HEADING_PREFIX if shot_headings_only else re.compile(r'\[Shot\b')
+    if len(marker_prefix.findall(body))!=len(shots):
         raise ValueError('Shot 標記必須使用 [Shot N] 格式。')
     previous=0.0
     for index,match in enumerate(shots):
@@ -797,7 +802,16 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             if req.get('h3_validation_version')==1:
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
-            prompt = validate_film_format(normalize_prompt(raw,len(refs)+int(bool(deferred_tail))),seg['seconds'],req['sound_mode'])
+            normalized = normalize_prompt(raw,len(refs)+int(bool(deferred_tail)))
+            if job.get('kitchen') and locks:
+                # Repair known authored voice IDs before the structural validator can reject missing tags.
+                from banana_mv.direction_contract import fix_speaker_tags
+                normalized, early_voice_fixes = fix_speaker_tags(normalized, locks, pin_authored_role=True)
+                if early_voice_fixes:
+                    logging.getLogger(__name__).info('第 %d 段於格式檢查前補回固定對白 ID', seg['index'] + 1)
+            prompt = validate_film_format(
+                normalized,seg['seconds'],req['sound_mode'],
+                shot_headings_only=bool(model_writer and req.get('teppan_h3_27b')))
             if withheld.intersection(int(n) for n in _PICTURE_TAG.findall(prompt)):
                 raise ValueError('Remove unavailable character reference pictures from the complete H3 prompt.')
             from banana_mv.direction_contract import fix_speaker_tags, speaker_missing
@@ -906,8 +920,37 @@ def declared_film_seconds(story):
     return declared[0]
 
 
-def start(req):
+def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
     req=dict(req)
+    if validate_only and not native_kitchen:
+        raise ValueError('格式預檢僅限鐵板燒手動全咒。')
+    if native_kitchen:
+        from banana_mv.direction_contract import validate_h3_sections
+        from banana_mv.film_manual import split_native_h3
+        story = req.get('kitchen_menu')
+        if not isinstance(story, str) or not 1 <= len(story.strip()) <= 30000:
+            raise ValueError('請貼上完整 H3 全咒，最多 30000 字。')
+        cap = 15 if req.get('width') in (480, 854) else 10
+        chosen = req.get('max_seconds', 'auto')
+        if chosen != 'auto' and (type(chosen) not in (int, float) or not math.isfinite(chosen) or not 6 <= chosen <= 300):
+            raise ValueError('手動全咒片長需在 6–300 秒。')
+        clips = split_native_h3(story, 10 if chosen == 'auto' else chosen)
+        for i, (seconds, text) in enumerate(clips, 1):
+            if not 124/FPS - 1e-8 <= seconds <= cap:
+                raise ValueError(f'第 {i} 段片長超出上限 {cap} 秒或低於 5.17 秒；多段請分別標 CLIP。')
+            try:
+                validate_h3_sections(text)
+            except ValueError as error:
+                raise ValueError(f'第 {i} 段：{error}') from None
+        total = sum(seconds for seconds, _ in clips)
+        if chosen != 'auto' and abs(total - chosen) > 0.05:
+            raise ValueError(f'CLIP 合計 {total:g} 秒，和選擇的 {chosen:g} 秒不同。請對齊，或選自動片長。')
+        req.pop('storyboard_version', None)
+        req.update(kitchen_mode=True, teppan_h3_27b=False, prompt=story, kitchen_shared_setup='',
+                   max_seconds=total, segment_seconds=cap, duration_preference='selector',
+                   auto_cast_frames=False, cast_fitting=False, rewriter_thinking=False)
+    if prompt_test and not (req.get('teppan_h3_27b') and req.get('kitchen_mode')):
+        raise ValueError('試寫只能使用完整的鐵板燒分鏡。')
     if req.get('teppan_h3_27b') and not (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str)):
         raise ValueError('27B H3 備稿只支援已確認版本的蕉彌鐵板燒分鏡。')
     if req.get('kitchen_mode'):
@@ -920,9 +963,9 @@ def start(req):
         for flag in ('auto_cast_frames', 'cast_fitting'):
             if type(req.get(flag, False)) is not bool:
                 raise ValueError('沒圖角色的補圖設定必須為勾選值。')
-        req.update(auto_director=True, script_review=False, face_refine=False, upscale_1080p=False)
+        req.update(auto_director=not native_kitchen, script_review=False, face_refine=False, upscale_1080p=False)
         from banana_mv.film_act import kitchen_delivery
-        delivery = kitchen_delivery(menu)
+        delivery = {} if native_kitchen else kitchen_delivery(menu)
         resolution = delivery.pop('_resolution', None)
         req.update(delivery)
         if resolution is not None:
@@ -989,7 +1032,7 @@ def start(req):
     ids=req.get('image_ids',[])
     if not isinstance(ids,list):raise ValueError('圖片素材需為清單。')
     if ids:ids=reference_images(ids,req['mode']=='chain')
-    if req['mode']=='chain5':
+    if req['mode']=='chain5' and not (prompt_test or validate_only):
         from banana_mv.film_continuity import preflight_nodes
         app.preflight(cfg,preflight_nodes())
     rows=[app.backend.asset(aid) for aid in ids]
@@ -1051,7 +1094,7 @@ def start(req):
         # but must not infer a shared_setup or compose/voice any H3 content.
         from banana_mv.film_manual import CLIP, split_native_h3, make_manual_plan
         manual_story = _strip_manual_duration_header(story)
-        manual_clips = split_act_native(manual_story)
+        manual_clips = clips if native_kitchen else split_act_native(manual_story)
         if manual_clips is None:
             ceiling = float(req['segment_seconds'])
             has_clips = bool(CLIP.search(manual_story))
@@ -1085,18 +1128,21 @@ def start(req):
                                      len(rows),validate_manual_sound,
                                      title=str(req.get('project_name') or '手動 H3 原生攝影'))
     size=dimensions(req.get('aspect','16:9'),req.get('width'));out=output_dimensions(req.get('aspect','16:9'),req.get('width'))
+    if validate_only:
+        return {'valid': True, 'segments': len(manual_plan['segments']), 'duration': manual_plan['duration'], 'llm': False}
     if not manual_plan:
         if not Path(cfg['guides']['ref']).is_file():raise ValueError('請先執行 Colab ② 下載 9B 與原生指南。')
         if not req.get('teppan_h3_27b'):
             app.preflight(cfg,{'encoder':{'class_type':'CLIPLoader','inputs':{'clip_name':cfg['rewriter']['model']}},
                                'generate':{'class_type':'TextGenerate','inputs':{}}})
-    if not req['script_review']:
+    if not req['script_review'] and not prompt_test:
         app.preflight(cfg,app.build_workflow([r['comfy_name'] for r in rows],None,*size,124,'',0,
                                            **app.graph_options(req,6)))
     if not app.GPU_LOCK.acquire(blocking=False):raise ValueError('已有作品製作中，請先等它完成。')
     try:
-        q=app.backend.comfy(cfg,'/queue')
-        if q.get('queue_running') or q.get('queue_pending'):raise ValueError('ComfyUI 還有工作，請稍後再開拍。')
+        if not prompt_test:
+            q=app.backend.comfy(cfg,'/queue')
+            if q.get('queue_running') or q.get('queue_pending'):raise ValueError('ComfyUI 還有工作，請稍後再開拍。')
         seed=req.get('seed')
         if seed in ('',None):seed=random.randrange(2**48)
         if isinstance(seed,bool) or not str(seed).isdigit() or not 0<=int(seed)<2**48:raise ValueError('Seed 需為 0–281474976710655 的整數。')
@@ -1126,10 +1172,18 @@ def start(req):
         if req.get('kitchen_mode'):
             from banana_mv.film_kitchen import new_attempt
             attempt = new_attempt(menu, maximum)
+            if native_kitchen:
+                attempt['native_h3'] = True
             attempt['clips'] = list(range(len(job['segments'])))
             job['kitchen'] = {'dishes': [{'attempts': [attempt]}]}
+        if prompt_test:
+            job['prompt_test'] = True
+            job['note'] = '模擬製片；H3 未提交，沒有影片或實際尾幀。'
+            args = (job, cfg, [work / name for name in paths])
+        else:
+            args = (job, cfg, *inputs(job,cfg))
         app.write_state(job)
-        threading.Thread(target=worker,args=(job,cfg,*inputs(job,cfg)),daemon=True).start()
+        threading.Thread(target=worker,args=args,daemon=True).start()
         return job
     except Exception:app.GPU_LOCK.release();raise
 
@@ -1246,6 +1300,31 @@ def _write_error_log(job, error):
         logging.getLogger(__name__).warning('無法寫入短片錯誤日誌', exc_info=True)
 
 
+def simulate_production(job, cfg, originals):
+    from film_v2 import teppan_h3
+    from banana_mv.film_continuity import previous_clip_index, opens_with_cut
+    if not job.get('prompt_test') or not job.get('segments'):
+        raise ValueError('試寫沒有完整分鏡。')
+    teppan_h3.prepare_all(job, cfg, originals, write_prompt)
+    work = app.job_dir(job['id'])
+    job['status'] = 'simulating_render'
+    app.write_state(job)
+    for seg in job['segments']:
+        if job['id'] in app.CANCEL:
+            raise InterruptedError('製片模擬已停止。')
+        index = seg['index']
+        prompt = (work / f'{index:02d}_prompt_v1.txt').read_text(encoding='utf-8')
+        previous = previous_clip_index(seg)
+        seg['prompt'] = prompt
+        seg['simulated_render'] = {
+            'status': 'simulated', 'h3_submitted': False,
+            'previous_act': None if previous is None or opens_with_cut(job, seg) else previous + 1,
+        }
+        app.write_state(job)
+    job['status'] = 'simulation_ready'
+    app.write_state(job)
+
+
 def worker(job,cfg,originals,song=None,drive=None):
     work=app.job_dir(job['id']);tail=None
     from banana_mv import face_refine
@@ -1254,6 +1333,9 @@ def worker(job,cfg,originals,song=None,drive=None):
         add_motion_guide, fit_chain5_delivery, motion_prefix, opening_render_frames, opens_with_cut, upload_motion_tail,
     )
     try:
+        if job.get('prompt_test'):
+            simulate_production(job, cfg, originals)
+            return  # No cast renders, H3 submissions or assembly for this job.
         cfg = app.emergency_config(cfg, job['id'])
         kitchen = job.get('kitchen')
         if kitchen:

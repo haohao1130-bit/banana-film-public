@@ -717,7 +717,7 @@ def projects(*, kitchen=None):
         try:
             job=json.loads(path.read_text(encoding='utf-8'))
             job_dir(job['id'])
-            if kitchen is not None and bool(job.get('kitchen')) != kitchen:
+            if job.get('prompt_test') or (kitchen is not None and bool(job.get('kitchen')) != kitchen):
                 continue
             rows.append({'id':job['id'],'title':job.get('title',job['id']),
                 'created':job.get('created',0),'updated':job.get('resumed',job.get('created',0)),'status':job['status'],'duration':job['duration'],
@@ -788,6 +788,8 @@ def resume(job_id,rewrite_retries=None):
         raise ValueError('已有 MV 執行中，不能重複續跑。')
     try:
         job=read_state(job_id)
+        if job.get('prompt_test'):
+            raise ValueError('這是製片模擬，不可從正式拍攝入口續跑。')
         if retries is not None:job['request']['rewrite_retries']=retries
         if job['status'] not in ('error','cancelled','interrupted'):
             raise ValueError('這個專案沒有待續跑的失敗或中斷工作。')

@@ -86,6 +86,32 @@ class TestTeppanH3(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '鏡數'):
             teppan_h3.validate_generated(prompt(3), job, job['segments'][0])
 
+    def test_shot_references_outside_headings_are_not_counted(self):
+        job = self.make_job()
+        text = prompt(action='The actor from [Shot 2] reaches toward a door.')
+        text = text.replace('A named actor appears.', 'An actor appears in [Shot 1] and [Shot 2].')
+        text = text.replace('Footsteps and soft wind.', '[Shot 2] Footsteps and soft wind.')
+        teppan_h3.validate_generated(text, job, job['segments'][0])
+
+    def test_missing_duplicate_and_swapped_shot_headings_rejected(self):
+        job = self.make_job()
+        swapped = prompt().replace('[Shot 1]', '[Shot 9]').replace('[Shot 2]', '[Shot 1]').replace('[Shot 9]', '[Shot 2]')
+        for text in (prompt(1), prompt().replace('[Shot 2]', '[Shot 1]'), swapped):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, '鏡數|Shot 編號'):
+                teppan_h3.validate_generated(text, job, job['segments'][0])
+
+    def test_confirmed_unbound_subject_label_is_not_prose(self):
+        job = self.make_job()
+        job['shared_setup'] = '舊車站；戴帽子的站長；無對白。'
+        seg = job['segments'][0]
+        seg['director_plan']['event'] += '\n站長走向門口'
+        text = prompt().replace('A named actor appears.', '<Subject 1> is 站長, a stationmaster.')
+        teppan_h3.validate_generated(text, job, seg)
+        with self.assertRaisesRegex(ValueError, '中文導演描述'):
+            teppan_h3.validate_generated(text.replace('walks toward', '走向'), job, seg)
+        with self.assertRaisesRegex(ValueError, '中文導演描述'):
+            teppan_h3.validate_generated(text.replace('站長', '乘客'), job, seg)
+
     def test_truncated_response_rejected(self):
         with patch.object(teppan_h3.agent, '_json_request',
                           return_value={'choices': [{'finish_reason': 'length',

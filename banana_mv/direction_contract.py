@@ -56,7 +56,7 @@ _CAST_LINE = re.compile(r'^\s*<Picture (\d+)>\s*[=＝]\s*([^，,：:\s。；;=�
 _CAST_ROLE_LINE = re.compile(r'^\s*<Picture (\d+)>\s*[=＝]\s*[^，,：:\s。；;=＝]+\s*[=＝]\s*(S[1-8])(?![0-9])', re.M | re.I)
 _QUOTED_LINE = re.compile(r'「([^」\n]+)」|『([^』\n]+)』')
 _VOICE_CUE = re.compile(
-    r'(?:說|問|喊|吼|答|提醒|回應|低語|嘀咕|抱怨|忍笑|鎮定|旁白|開口)[^：:\n，,。！？；;]{0,8}[：:]\s*$'
+    r'(?:說|問|喊|吼|答|提醒|回應|低語|嘀咕|抱怨|忍笑|鎮定|旁白|開口|开口|说|问|答)[^：:\n，,。！？；;]{0,8}[：:]\s*$'
 )
 _SPEAKER_CUE = re.compile(r'<Subject (\d+)>\s*\(S\d+\)\s*[:：,，]?\s*$', re.I)
 _SPEECH_VERB = re.compile(
@@ -123,7 +123,7 @@ def _definition_rows(definitions):
 _TAGGED = re.compile(r'<Subject (\d+)>\s*\((S\d+)\)')
 
 
-def fix_speaker_tags(prompt, locks):
+def fix_speaker_tags(prompt, locks, *, pin_authored_role=False):
     """H3 用台詞前最近的「<Subject N> (Sx)」決定誰的聲音講這句。9B 常漏標或標到聽的人
     （實測 cf9f52c7f21f 第 18 段：小浣喊「小貓！你最好了！」前最近的標籤是小貓）。
     指定台詞的最近標籤不是該講的人時，Python 在 <d> 前補上正確的說話者；找不到該角色就不動。
@@ -148,7 +148,11 @@ def fix_speaker_tags(prompt, locks):
         named = [n for n in found if lock['speaker'] in rows[n] or lock['reference'] in rows[n]]
         return (named or found or [None])[0]
 
-    wanted = {_line_key(lock['line']): lock for lock in locks}
+    groups = {}
+    for lock in locks:
+        groups.setdefault(_line_key(lock['line']), []).append(lock)
+    wanted = {line: items[0] for line, items in groups.items()
+              if len({(item['reference'], item.get('role')) for item in items}) == 1}
     fixed, pieces, cursor = [], [], 0
     for line in _VOICE_LINE.finditer(shots):
         lock = wanted.get(_line_key(line[1]))
@@ -157,13 +161,24 @@ def fix_speaker_tags(prompt, locks):
         shot_start = max(shots.rfind('[Shot', 0, line.start()), 0)
         tags = _TAGGED.findall(shots[shot_start:line.start()])
         subject = speaker_subject(lock)
-        if subject is None or (tags and tags[-1][0] == subject):
+        expected = lock.get('role') if pin_authored_role else None
+        if subject is None or (tags and tags[-1][0] == subject and (not expected or tags[-1][1] == expected)):
             continue
         used = {tag for _, tag in _TAGGED.findall(shots)}
         own_tag = next((tag for number, tag in _TAGGED.findall(shots) if number == subject), None)
+        if expected:
+            own_tag = expected
         if own_tag is None:
             own_tag = next(f'S{k}' for k in range(1, 9) if f'S{k}' not in used)
-        pieces.append(shots[cursor:line.start()])
+        start = line.start()
+        if expected:
+            # Remove a wrong voice only in the speech cue immediately attached to this line.
+            nearby = re.search(r'(?:<Subject \d+>|[\w\u3400-\u9fff’-]+)\s*\(S\d+\)'
+                               r'\s*(?:(?:says?|asks?|replies|whispers?)\s*)?[,：:，]?\s*$',
+                               shots[max(cursor, shot_start):start], re.I)
+            if nearby:
+                start = max(cursor, shot_start) + nearby.start()
+        pieces.append(shots[cursor:start])
         pieces.append(f'<Subject {subject}> ({own_tag}) says, ')
         cursor = line.start()
         fixed.append(lock['line'])

@@ -113,6 +113,19 @@ class Handler(colab.Handler):
             teppan_agent.stop_bonsai()
             from banana_mv.room_switch import switch
             return switch(self, 'mv', app.backend, app.GPU_LOCK)
+        if self.path == '/api/film/kitchen/native':
+            if not same_origin_control(self.headers, 'teppan-chat'):
+                return self.send_error(403)
+            from banana_mv import film
+            try:
+                body = self.body_json()
+                action = body.get('action')
+                if action not in ('validate', 'start') or not isinstance(body.get('settings'), dict):
+                    raise ValueError('手動全咒操作格式錯誤。')
+                result = film.start(body['settings'], native_kitchen=True, validate_only=action == 'validate')
+                return self.send_json(result)
+            except (OSError, TypeError, ValueError, RuntimeError, KeyError) as error:
+                return self.send_json({'error': str(error)}, 400)
         if self.path in ("/api/film/kitchen/storyboard", "/api/film/kitchen/storyboard-cook"):
             if not same_origin_control(self.headers, "teppan-chat"):
                 return self.send_error(403)

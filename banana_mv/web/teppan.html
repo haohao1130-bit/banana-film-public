@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=footage-prompt-1">
-  <script defer src="teppan.js?v=final-film-actions-1"></script>
+  <link rel="stylesheet" href="teppan.css?v=teppan-native-1">
+  <script defer src="teppan.js?v=teppan-native-1"></script>
 </head>
 <body>
   <div class="app">
     <header class="counter" id="counter" data-phase="idle">
-      <a href="film" class="back" aria-label="前往蕉其林中餐廳（手動介面）" title="蕉其林中餐廳（手動介面）">🥢<small>蕉其林</small></a>
-      <div class="stage" aria-hidden="true">
-        <svg viewBox="0 0 210 172" class="chef">
+      <div class="studio-brand-rail">
+        <div class="stage" aria-hidden="true"><svg class="stage-logo" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M9 15c2 8 9 12 16 7 3-2 5-6 5-10l3 1c0 10-7 18-16 17-6 0-11-4-12-9l4-6Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 21c5 6 15 7 21-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+<svg viewBox="0 0 210 172" class="chef stage-chef" aria-hidden="true">
           <ellipse cx="110" cy="149" rx="89" ry="13" fill="#46291e"/>
           <g class="chef-motion">
             <g class="tail">
@@ -87,9 +87,13 @@
             <path d="M163 129q-8-6 1-15t0-15"/>
             <path d="M179 129q-9-8 1-19"/>
           </g>
-        </svg>
+        </svg></div>
+        <button id="open-history" type="button" class="history-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="sheet-history" aria-label="歷史菜單" title="歷史菜單">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
       </div>
       <div class="counter-copy">
+        <span class="studio-eyebrow">TEPPAN STUDIO</span>
         <div class="counter-title"><h1 id="title">蕉彌鐵板燒</h1><span id="build-tag" style="font-size:11px;opacity:.65;margin-left:4px"></span>
           <span id="director-meter" class="director-meter" role="status" hidden><span id="director-phase"></span><span id="director-time" aria-hidden="true"></span></span>
         </div>
@@ -115,25 +119,26 @@
         <div class="head-controls">
           <button id="open-footage" type="button" class="chip" aria-expanded="false" aria-controls="footage">毛片</button>
           <button id="open-final-film" type="button" class="chip" aria-controls="final-film" hidden>上菜合成</button>
-          <button id="open-storyboard" type="button" class="chip" aria-expanded="false" aria-controls="storyboard" hidden>已產生的稿</button>
+          <button id="open-storyboard" type="button" class="chip" aria-expanded="false" aria-controls="storyboard" hidden>分鏡</button>
+          <button id="open-settings" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-settings">拍攝設定</button>
+          <details class="studio-tools"><summary class="chip" aria-label="更多工具">⋯</summary><div class="studio-menu">
           <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
           <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
           <button id="restart-kitchen" type="button" class="chip" hidden title="重啟本機丹爐（ComfyUI 與短片服務）；重啟後新開一桌">↻ 重啟丹爐</button>
+          </div></details>
         </div>
       </div>
     </header>
 
     <div class="teppan-workspace">
     <main id="chat" aria-live="polite" aria-label="和蕉彌的對話">
-      <label id="restore-wrap" class="restore" hidden>繼續之前的桌
-        <select id="restore-project"><option value="">選擇專案</option></select>
-      </label>
       <div id="messages"></div>
       <div id="chat-activity" class="chat-activity" role="status" hidden>
         <span id="chat-activity-text"></span>
         <span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
       </div>
     </main>
+    <button id="jump-latest" class="chip jump-latest" type="button" hidden>↓ 有新訊息</button>
 
     <aside id="storyboard" class="storyboard" aria-label="分鏡表" hidden>
       <div class="storyboard-head"><strong>分鏡表</strong><button id="close-storyboard" type="button" class="chip">收起</button></div>
@@ -154,20 +159,16 @@
     </section>
 
     <form id="menu-form" class="composer">
-      <div id="quick-prompts" style="display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none">
-        <button type="button" class="chip" data-quick="請載入 LIVE ASSAULT V1.0 暴烈現場手持攝影風格，節奏要狠！">🔥 暴烈現場</button>
-        <button type="button" class="chip" data-quick="請搭配鐵板料理熱氣微距與食材落鍋特寫來拍。">🍳 料理微距</button>
-        <button type="button" class="chip" data-quick="請用喜劇吐槽節奏：快速甩鏡接死魚眼特寫反打。">😂 喜劇反打</button>
-        <button type="button" class="chip" data-quick="整理大綱">📋 整理大綱</button>
-      </div>
       <div id="attachments" class="attachments" hidden></div>
       <p id="estimate" class="estimate" role="status" aria-live="polite" hidden></p>
       <p id="feedback" class="feedback" role="status"></p>
-      <div class="composer-settings">
-        <button id="open-settings" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-settings" aria-label="拍攝參數">
-          <span id="profile">9:16 · 480P · 6步 · 自動估片長</span><span aria-hidden="true">›</span>
-        </button>
+
+      <div class="native-bar">
+        <button id="native-mode" class="chip" type="button" aria-pressed="false">蕉彌導演</button>
+        <button id="native-start" class="chip" type="button" hidden>開拍</button>
+        <small id="native-tip" hidden></small>
       </div>
+      <div class="studio-input">
       <label for="menu" class="sr-only">菜單</label>
       <textarea id="menu" rows="2" maxlength="30000" aria-controls="menu-image-list" aria-autocomplete="list"
         placeholder="跟蕉彌說你想拍什麼…輸入 @ 選圖" required></textarea>
@@ -180,10 +181,6 @@
         <label id="add-image" for="image-picker" tabindex="0" role="button" class="round" aria-label="加入參考圖">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         </label>
-        <button id="open-shared" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-shared">
-          <span>共同設定</span><span id="shared-count" class="chip-badge">0</span>
-        </button>
-        <span class="spacer"></span>
         <button id="stop" type="button" class="round danger" aria-label="緊急停爐" hidden>
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
         </button>
@@ -191,14 +188,33 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
         </button>
       </div>
+      </div>
       <input id="image-picker" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" multiple tabindex="-1" aria-hidden="true">
     </form>
   </div>
 
   <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
 
+  <section id="sheet-history" class="sheet history-sheet" role="dialog" aria-modal="true" aria-labelledby="history-title" hidden>
+    <div class="sheet-head"><h2 id="history-title">歷史菜單</h2><button type="button" class="chip" data-close>關閉</button></div>
+    <div class="history-actions">
+      <button id="history-new" class="chip" type="button">＋ 新開一桌</button>
+      <a href="film" class="chip">🥢 蕉其林手動版</a>
+    </div>
+    <p id="history-note" class="muted" role="status" hidden></p>
+    <div id="history-list" role="list" aria-label="以前的對話與作品"></div>
+  </section>
+
   <section id="sheet-settings" class="sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
-    <div class="sheet-head"><h2 id="settings-title">參數</h2><button type="button" class="chip" data-close>完成</button></div>
+    <div class="sheet-head"><h2 id="settings-title">拍攝設定</h2><button type="button" class="chip" data-close>完成</button></div>
+      <div id="quick-prompts" class="studio-presets">
+        <button id="open-shared" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-shared">共同設定 <span id="shared-count" class="chip-badge">0</span></button>
+        <button type="button" class="chip" data-quick="請載入 LIVE ASSAULT V1.0 暴烈現場手持攝影風格，節奏要狠！">🔥 暴烈現場</button>
+        <button type="button" class="chip" data-quick="請搭配鐵板料理熱氣微距與食材落鍋特寫來拍。">🍳 料理微距</button>
+        <button type="button" class="chip" data-quick="請用喜劇吐槽節奏：快速甩鏡接死魚眼特寫反打。">😂 喜劇反打</button>
+        <button type="button" class="chip" data-quick="整理大綱">📋 整理大綱</button>
+      </div>
+    <p id="profile" class="muted"></p>
     <p id="settings-locked" class="muted" hidden>開桌後比例、接續方式、解析度、步數、聲音、Thinking 與補圖方式固定；每道秒數和上菜升頻隨時可改。</p>
     <h3>每道菜秒數</h3>
     <div class="pills" role="radiogroup" aria-label="每道菜秒數" data-target="seconds">
