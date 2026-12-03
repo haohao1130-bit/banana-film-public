@@ -513,7 +513,7 @@ function closeSheets() {
   $('open-history').setAttribute('aria-expanded', 'false');
   render();
 }
-$('open-settings').onclick = () => openSheet('sheet-settings');
+$('open-settings').onclick = () => { syncPills(); openSheet('sheet-settings'); };
 $('open-history').onclick = () => {
   openSheet('sheet-history');
   $('open-history').setAttribute('aria-expanded', 'true');
@@ -540,17 +540,35 @@ for (const group of document.querySelectorAll('.pills')) {
   for (const option of group.querySelectorAll('button')) {
     option.setAttribute('role', 'radio');
     option.onclick = () => {
+      if (option.disabled) return;
+      const leavingFifteenSecondProfile = group.dataset.target === 'resolution' && singleSegmentCap() >= 15;
       target.value = option.dataset.value;
+      if (leavingFifteenSecondProfile && singleSegmentCap() < 15 && $('seconds').value === '15') {
+        $('seconds').value = '10';
+      }
       syncPills();
       scheduleEstimate();
       render();
     };
   }
 }
+function singleSegmentCap() {
+  const request = job?.request;
+  const profileCap = recommendedCap(request ? requestResolution(request) : $('resolution').value);
+  const jobCap = Number(request?.segment_seconds);
+  return jobCap > 0 ? Math.min(jobCap, profileCap) : profileCap;
+}
 function syncPills() {
+  const cap = singleSegmentCap();
+  const hint = $('seconds-cap-hint');
+  hint.hidden = cap >= 15;
+  if (cap < 15) hint.textContent = '目前每段最多 ' + cap + ' 秒；15 秒限 480P 且單段上限允許時使用。';
   for (const group of document.querySelectorAll('.pills')) {
     const value = $(group.dataset.target).value;
     for (const option of group.querySelectorAll('button')) {
+      if (group.dataset.target === 'seconds') {
+        option.disabled = Number(option.dataset.value) > cap;
+      }
       option.setAttribute('aria-checked', String(option.dataset.value === value));
     }
   }
