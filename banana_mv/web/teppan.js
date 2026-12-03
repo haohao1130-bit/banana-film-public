@@ -612,9 +612,14 @@ function clipEditable(lastDish, lastAttempt, dish) {
   if (!lastDish || !lastAttempt || job.kitchen?.serving) return false;
   return paused.has(job.status) || (job.status === 'kitchen_ready' && dish.selected === undefined);
 }
+const auditionTakes = new Map();
+const auditionKey = clip => job.id + ':' + clip.index;
+const selectedTakeId = clip => clip.selected_take ?? 'original';
+const pendingTakeId = clip => job.pending_takes?.[String(clip.index)] ?? clip.pending_take ?? selectedTakeId(clip);
 function shownTake(clip) {
-  const id = clip.pending_take ?? clip.selected_take ?? 'original';
-  return (clip.takes ?? []).find(take => take.id === id && take.status === 'ready');
+  const ready = (clip.takes ?? []).filter(take => take.status === 'ready');
+  return ready.find(take => take.id === auditionTakes.get(auditionKey(clip)))
+    ?? ready.find(take => take.id === pendingTakeId(clip));
 }
 function clipEditor(clip, i, clips) {
   const take = shownTake(clip);
@@ -624,16 +629,17 @@ function clipEditor(clip, i, clips) {
   const note = el('textarea', {className: 'note-edit', attrs: {rows: '2', maxlength: '3000',
     placeholder: '哪裡沒熟？例如：小狸不要出現、S5 要看著麻糬', 'aria-label': `片段 ${i + 1} 的修改意見`}});
   const index = clip.index;
+  const bases = take ? {bases: {[index]: take.id}} : {};
   const box = el('div', {className: 'clip-editor'}, [prompt, note]);
   const actions = el('div', {className: 'actions'}, [
-    btn('蕉彌照意見重寫', () => {
+    btn('依意見補拍', () => {
       if (!note.value.trim()) return showFeedback('先寫一句哪裡要改，蕉彌才知道怎麼重寫。');
-      act('mv/retake', {indices: [index], instructions: {[index]: note.value.trim()}});
+      act('mv/retake', {indices: [index], instructions: {[index]: note.value.trim()}, ...bases});
     }),
-    btn('沒熟，重炒', () => {
+    btn('送出這段補拍', () => {
       const edited = prompt.value.trim();
       act('mv/retake', edited && edited !== original.trim()
-        ? {indices: [index], prompts: {[index]: edited}} : {indices: [index]});
+        ? {indices: [index], prompts: {[index]: edited}, ...bases} : {indices: [index], ...bases});
     })
   ]);
   const position = clips.indexOf(clip);
@@ -665,12 +671,56 @@ function servedClipTools(clip, i) {
 function takeChips(clip) {
   const ready = (clip.takes ?? []).filter(take => take.status === 'ready');
   if (ready.length < 2) return null;
-  const current = clip.pending_take ?? clip.selected_take ?? 'original';
-  return el('div', {className: 'actions takes'}, ready.map(take => {
-    const chip = btn('V' + (take.version ?? 1), () => act('mv/select-take', {index: clip.index, take: take.id}), take.id === current);
-    chip.setAttribute('aria-pressed', String(take.id === current));
+  const chosen = selectedTakeId(clip), queued = pendingTakeId(clip);
+  const active = shownTake(clip)?.id ?? queued;
+  const chips = el('div', {className: 'actions takes', attrs: {role: 'group', 'aria-label': '試看片段版本'}}, ready.map(take => {
+    const status = take.id === chosen ? ' · 已採用' : take.id === queued ? ' · 待合成' : '';
+    const chip = btn('V' + (take.version ?? 1) + status, () => {
+      auditionTakes.set(auditionKey(clip), take.id);
+      chatSignature = '';
+      render();
+    }, take.id === active);
+    chip.setAttribute('aria-pressed', String(take.id === active));
     return chip;
   }));
+  const actions = [];
+  if (active !== queued) {
+    const use = btn(active === chosen ? '保留已採用版' : '選這版合成',
+      async () => {
+        if (await act('mv/select-take', {index: clip.index, take: active})) {
+          auditionTakes.delete(auditionKey(clip));
+          chatSignature = '';
+          render();
+        }
+      });
+    use.disabled = pending || !idle.has(job.status);
+    actions.push(use);
+  }
+  return el('div', {className: 'take-picker'}, [
+    para('試看中：V' + (ready.find(take => take.id === active)?.version ?? 1), 'meta'),
+    chips, ...actions
+  ]);
+}
+function combineQueuedTakes() {
+  return act('mv/condense', {revision: job.selection_revision});
+}
+function renderFootageFooter() {
+  const foot = $('footage-next');
+  const swapped = Object.keys(job?.pending_takes ?? {}).length;
+  const dish = latestDish();
+  const clips = dish?.attempts.at(-1)?.clips ?? [];
+  const ready = clips.length && clips.every(index => previewable(job.segments[index]));
+  const first = !job?.video && job?.status === 'kitchen_ready' && ready;
+  const rebuild = Boolean(job?.video && swapped);
+  foot.hidden = !first && !rebuild;
+  if (foot.hidden) { foot.replaceChildren(); return; }
+  const selected = dish?.selected !== undefined;
+  const action = rebuild ? btn('合成新版', combineQueuedTakes, true)
+    : !selected ? btn('採用片段', () => perform('adopt', {attempt: dish.attempts.length - 1}), true)
+    : btn('合成整部片', () => perform('serve', {upscale: false}), true);
+  action.disabled = pending || !idle.has(job.status) || job.clip_upscale?.status === 'running';
+  foot.replaceChildren(action, para(rebuild ? swapped + ' 段待更新，只合成，不重拍。'
+    : selected ? '只合成，不重拍。' : '採用後再合成，不會重拍。', 'meta'));
 }
 function castLogBubbles(d) {
   return (job.kitchen?.cast_log ?? []).filter(entry => entry.dish === d).flatMap(entry => {
@@ -782,8 +832,10 @@ function buildMessages(footage, finalFilm) {
             if (editable || served) box.append(takeChips(clip) ?? document.createTextNode(''));
             const prompt = take?.prompt ?? clip.prompt;
             if (served) box.append(...servedClipTools(clip, i).filter(Boolean));
-            if (editable) box.append(el('details', {}, [el('summary', {text: '✏️ 提示詞／沒熟重炒'}), clipEditor(clip, i, clips)]));
-            else if (served) box.append(el('details', {}, [el('summary', {text: '✏️ 補拍這段'}), clipEditor(clip, i, clips)]));
+            if (editable) box.append(el('details', {className: 'clip-retake', attrs: {'data-clip-retake': d + ':' + v + ':' + i}},
+              [el('summary', {text: '補拍這段'}), clipEditor(clip, i, clips)]));
+            else if (served) box.append(el('details', {className: 'clip-retake', attrs: {'data-clip-retake': d + ':' + v + ':' + i}},
+              [el('summary', {text: '補拍這段'}), clipEditor(clip, i, clips)]));
             else if (prompt) box.append(el('details', {}, [el('summary', {text: 'H3 提示詞'}), el('pre', {text: prompt})]));
             return box;
           }));
@@ -859,9 +911,9 @@ function buildMessages(footage, finalFilm) {
       const idleNow = idle.has(job.status) && job.clip_upscale?.status !== 'running';
       const redo = [];
       if (swapped) {
-        const serve = btn('用新版重新上菜', () => act('mv/condense', {revision: job.selection_revision}), true);
+        const serve = btn('合成新版', combineQueuedTakes, true);
         serve.disabled = !idleNow;
-        redo.push(para(`換了 ${swapped} 段新版，按「用新版重新上菜」合成新的整部片。`, 'meta'), el('div', {className: 'actions'}, [serve]));
+        redo.push(para(`換了 ${swapped} 段新版，只合成整部影片，不重拍。`, 'meta'), el('div', {className: 'actions'}, [serve]));
       } else if (!upscale && upscaleAvailable && job.status === 'done') {
         const whole = btn('整部升丹 2K', () => act('mv/upscale', {}));
         whole.disabled = !idleNow;
@@ -869,7 +921,7 @@ function buildMessages(footage, finalFilm) {
       }
       finalFilm.push(bubble('bot', [para('滿漢全席上桌！整部片在這裡：'), videoNode(src), el('div', {className: 'actions'}, links),
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
-        para('哪段不滿意？點那段的「✏️ 補拍這段」重炒，選好版本再重新上菜；也可以單段下載或升 2K 拿去剪。', 'meta'),
+        para('哪段不滿意？按「補拍這段」；可先試看，再選版本合成；也可以單段下載或升 2K 拿去剪。', 'meta'),
         ...redo], 'wide final'));
       if (['assembling', 'upscaling_1080p'].includes(job.status)) {
         nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
@@ -1031,8 +1083,11 @@ function renderChat() {
   $('final-film').hidden = finalFilm.length === 0;
   $('open-final-film').hidden = finalFilm.length === 0;
   $('open-final-film').textContent = job?.video ? '最終影片' : job?.kitchen?.serving ? '成片進度' : '上菜合成';
+  const openRetakes = new Set([...$('footage-clips').querySelectorAll('details[open][data-clip-retake]')].map(d => d.dataset.clipRetake));
   $('footage-clips').replaceChildren(...(previews.length ? previews : [para('這桌還沒有毛片。')]));
-  $('open-footage').textContent = previews.length ? '毛片 ' + previews.length : '毛片';
+  $('footage-clips').querySelectorAll('details[data-clip-retake]').forEach(d => { d.open = openRetakes.has(d.dataset.clipRetake); });
+  $('open-footage').textContent = '毛片';
+  renderFootageFooter();
   if (nearBottom) jumpLatest();
   else {
     chat.scrollTop = scrollTop;
@@ -1114,7 +1169,7 @@ function render() {
   $('menu').placeholder = !job ? '跟蕉彌說你想拍什麼…輸入 @ 選圖'
     : status === 'done' ? '這桌已上菜，按右上「新開一桌」再點'
     : !canOrder() ? '蕉彌忙著，等這道炒完…'
-    : nextAction() === 'repeat' ? '不滿意？直接寫新菜單重炒這道…（換角：＋放圖，打「取代@圖片N」）'
+    : nextAction() === 'repeat' ? '要改整道？在這裡說。只改一段？去「毛片」按「補拍這段」。'
     : '下一道想拍什麼？（換角：＋放圖，打「取代@圖片N」）';
   if (nativeMode && !job) $('menu').placeholder = '貼上完整 H3 六欄全咒；多段用 CLIP 標記';
   renderNativeMode();

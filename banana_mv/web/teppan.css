@@ -499,3 +499,18 @@ body { background: var(--bg); }
 .counter[data-drafting="true"] .work-pose { opacity:1; }
 
 .native-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 6px}.native-bar .chip{min-height:34px}.native-bar .chip[aria-pressed="true"],#native-start{border-color:#eeb960;color:#ffd893}.native-bar small{color:var(--muted,#b6adb0);font-size:.75rem;flex:1 1 190px}
+
+
+/* Footage is a separate scroll area; next action stays available on mobile. */
+#footage:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
+#footage-content { flex: 1 1 auto; overflow: auto; min-height: 0; }
+#footage-next { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
+#footage-next p, .take-picker p { margin: 0; }
+#footage-next button, .clip-retake > summary, .take-picker button { min-height: 44px; }
+.clip-retake > summary { display: flex; align-items: center; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; }
+.clip-retake > summary::before { content: "▸"; margin-right: .4em; }
+.clip-retake[open] > summary::before { content: "▾"; }
+.take-picker { display: grid; gap: 6px; }
+@media (max-width: 540px) {
+  #footage .clips { grid-template-columns: 1fr; }
+}
