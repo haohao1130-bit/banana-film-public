@@ -945,6 +945,52 @@ function castBubble(refs) {
     ])))
   ]);
 }
+function finalVersionHistory(state) {
+  const versions = (state.final_versions ?? []).filter(row => row.download)
+    .sort((a, b) => b.version - a.version);
+  if (!versions.length) return null;
+  const history = el('details', {className: 'final-history', attrs: {'data-final-history': state.id}},
+    [el('summary', {text: `合成歷史（${versions.length} 個版本）`})]);
+  let active = null;
+  function closePreview() {
+    if (!active) return;
+    active.video.pause();
+    active.video.remove();
+    active.button.textContent = '試看';
+    active.button.setAttribute('aria-pressed', 'false');
+    active = null;
+  }
+  history.addEventListener('toggle', () => { if (!history.open) closePreview(); });
+  const date = new Intl.DateTimeFormat('zh-TW', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false});
+  for (const version of versions) {
+    const is2k = version.reason === 'upscale_1440p';
+    const title = 'V' + version.version + (is2k
+      ? `・2K${version.source_master ? `（由 V${version.source_master} 升頻）` : ''}`
+      : version.reason === 'face_refine' ? '・修臉版' : '・原尺寸母片');
+    const current = version.version === state.current_master;
+    const info = [current ? '目前母片' : '', Number.isFinite(version.created) ? date.format(version.created * 1000) : ''].filter(Boolean).join(' · ');
+    const row = el('article', {className: 'final-history-row', attrs: {'data-final-version': version.version}});
+    const preview = btn('試看', () => {
+      const same = active?.button === preview;
+      closePreview();
+      if (same) return;
+      $('final-film-content').querySelectorAll('video').forEach(video => video.pause());
+      const video = videoNode(version.download);
+      video.setAttribute('aria-label', title);
+      row.append(video);
+      preview.setAttribute('aria-pressed', 'true');
+      preview.textContent = '收起試看';
+      active = {button: preview, video};
+    });
+    preview.setAttribute('aria-pressed', 'false');
+    row.append(el('strong', {text: title}), para(info, 'meta'),
+      el('div', {className: 'actions'}, [preview,
+        el('a', {className: 'btn', text: '下載 V' + version.version, attrs: {href: version.download, download: ''}})]));
+    history.append(row);
+  }
+  return history;
+}
+
 function buildMessages(footage, finalFilm) {
   const nodes = [];
   nodes.push(bubble('bot', [para(job
@@ -1082,6 +1128,8 @@ function buildMessages(footage, finalFilm) {
         job.upscale_error ? para('2K 升頻未完成，母片可下載。' + job.upscale_error, 'meta') : null,
         el('div', {className: 'actions'}, [btn('回毛片補拍', () => showFootage(true))]),
         ...redo], 'wide final'));
+      const history = finalVersionHistory(job);
+      if (history) finalFilm.push(history);
       if (['assembling', 'upscaling_1080p'].includes(job.status)) {
         nodes.push(bubble('bot', [el('span', {className: 'typing', attrs: {'aria-hidden': 'true'}}, [el('i'), el('i'), el('i')]),
           para(job.status === 'upscaling_1080p' ? '蕉彌正在大火收汁，整部升級 2K 中…' : '蕉彌正在用新版重新上菜…')]));
@@ -1267,7 +1315,7 @@ function renderChat() {
   renderChatActivity();
   const status = job?.status;
   const dishes = job?.kitchen?.dishes ?? [];
-  const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.length, job?.kitchen,
+  const signature = JSON.stringify([job?.id, status, job?.error, job?.video, job?.final_versions?.map(row => [row.version, row.download]), job?.kitchen,
     dishes.map(dish => dish.attempts.map(a => a.clips.map(i => [job.segments[i]?.preview, job.segments[i]?.status, Boolean(job.segments[i]?.prompt)]))),
     job?.upscale_error, job?.final_stale, upscaleAvailable, storyboard, storyboardSettingsChanged(), directorTurns, directorThinking, pendingOrder, Boolean(job) && workingText(), $('upscale').checked, imageReferences().map(ref => ref.src), job?.cast_refs?.length,
     job?.pending_takes, job?.retake, job?.kitchen?.cast_log?.length, (job?.segments ?? []).map(seg => seg.draft?.length ?? 0),
@@ -1292,6 +1340,11 @@ function renderChat() {
   $('messages').replaceChildren(...buildMessages(previews, finalFilm));
   for (const row of $('messages').querySelectorAll('details[data-studio-detail]'))
     row.open = expanded.has(row.dataset.studioDetail);
+  const oldFinalHistory = $('final-film-content').querySelector('[data-final-history]');
+  const nextFinalHistory = finalFilm.find(node => node.dataset.finalHistory);
+  if (nextFinalHistory && nextFinalHistory.dataset.finalHistory === oldFinalHistory?.dataset.finalHistory) {
+    nextFinalHistory.open = oldFinalHistory.open;
+  }
   $('final-film-content').replaceChildren(...finalFilm);
   if (!finalFilm.length) showFinalFilm(false);
   $('open-final-film').hidden = finalFilm.length === 0;
@@ -2074,6 +2127,11 @@ function showFinalFilm(open) {
 }
 $('open-final-film').onclick = () => showFinalFilm($('final-film').hidden);
 $('close-final-film').onclick = () => showFinalFilm(false);
+$('final-film-content').addEventListener('play', event => {
+  if (event.target.tagName === 'VIDEO') {
+    $('final-film-content').querySelectorAll('video').forEach(video => { if (video !== event.target) video.pause(); });
+  }
+}, true);
 $('close-footage').onclick = () => showFootage(false);
 $('open-storyboard').onclick = () => showStoryboard($('storyboard').hidden);
 $('close-storyboard').onclick = () => showStoryboard(false);

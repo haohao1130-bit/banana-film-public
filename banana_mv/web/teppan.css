@@ -504,6 +504,11 @@ body { background: var(--bg); }
 /* Footage is a separate scroll area; next action stays available on mobile. */
 :is(#footage, #final-film):not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
 :is(#footage-content, #final-film-content) { flex: 1 1 auto; overflow: auto; min-height: 0; }
+.final-history { margin-top: 14px; }
+.final-history > summary { min-height: 44px; padding-block: 10px; }
+.final-history-row { padding: 12px 0; border-top: 1px solid var(--line); }
+.final-history-row p { margin-block: 4px; }
+.final-history-row video { display: block; width: 100%; margin-top: 8px; }
 #footage-next { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
 #footage-next p, .take-picker p { margin: 0; }
 #footage-next button, .clip-retake > summary, .take-picker button { min-height: 44px; }
