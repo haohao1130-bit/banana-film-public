@@ -1856,7 +1856,8 @@ function renderStoryboard() {
   const view = current && [current, ...storyboard.history].find(p => p.version === storyboardShowVersion) || current;
   const preview = view?.version === current?.version ? storyboard?.simulation : null;
   const previewBusy = view?.preview_job_id && ['planning_story','preparing_h3','running','simulating_render'].includes(preview?.status);
-  const canCook = (!nativeMode || view?.imported_script) && !previewBusy && canCookStoryboard(view);
+  const canCook = (!nativeMode || view?.imported_script) && !previewBusy &&
+    (!view?.imported_script || preview?.status === 'simulation_ready') && canCookStoryboard(view);
   const simulation = view?.version === current?.version ? storyboard?.simulation : null;
   const archive = storyboardDraftArchive();
   const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job, canCook, nativeMode, $('resolution').value, $('seconds').value,
@@ -1906,12 +1907,12 @@ function renderStoryboard() {
   pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
   if (slots.length) pane.append(para(slots.join('、'), 'meta'));
   if (view.imported_script && view === current && !job) {
-    if (previewBusy) pane.append(para('27B 正在把原稿轉成 H3 六欄，還沒送 H3。', 'meta'));
+    if (previewBusy) pane.append(para((storyboardPrepMeter()?.label ?? '27B 備稿中') + '，還沒送 H3。', 'meta'));
     else if (preview?.status === 'simulation_ready') pane.append(para('H3 六欄已備好，尚未開拍。', 'meta'));
-    else {
-      if (preview?.error || storyboard?.test_error) pane.append(para(preview?.error || storyboard.test_error));
-      pane.append(btn('請 27B 轉成 H3 六欄', () => storyboardAction('preview_h3', {version:view.version})));
-    }
+    else if (preview?.error || storyboard?.test_error || ['error','cancelled','interrupted'].includes(preview?.status)) {
+      pane.append(para(preview?.error || storyboard?.test_error || '備稿已中斷，原稿保留。'));
+      pane.append(btn('重試備稿', () => storyboardAction('preview_h3', {version:view.version})));
+    } else pane.append(para('等蕉彌自動備稿，不會開拍。', 'meta'));
   }
   if (view.prompt_test) {
     const prep = simulation?.prep;
@@ -1983,6 +1984,7 @@ function focusStoryboard(act, shot) {
   showFeedback('正在修改 ACT ' + (act + 1) + (shot === null ? '' : ' 第 ' + (shot + 1) + ' 鏡'));
   $('menu').focus();
 }
+const autoPreviewAttempted = new Set();
 async function refreshStoryboard() {
   const id = tableId;
   if (!id || storyboardLoading || !directorEnabled) return;
@@ -1992,6 +1994,14 @@ async function refreshStoryboard() {
     if (id !== tableId) return;
     storyboard = result;
     render();
+    const plan = result?.current;
+    if (!job && !pending && !restoring && result?.state === 'ready' && plan?.imported_script &&
+        !plan.preview_job_id && !plan.job_id && !result.test_error &&
+        !storyboardSettingsChanged() && !autoPreviewAttempted.has(plan.version)) {
+      autoPreviewAttempted.add(plan.version);
+      await storyboardAction('preview_h3', {version: plan.version});
+      return;
+    }
     if (storyboardAuto && !job && !pending && !restoring) {
       if (storyboard?.state !== 'writing' && (storyboard?.error || storyboard?.current?.version !== storyboardAuto)) {
         storyboardAuto = null;
@@ -2142,6 +2152,8 @@ async function cookStoryboard(version = storyboard?.current?.version) {
   if (!canOrder() || job || storyboard?.state !== 'ready' ||
       version !== storyboard.current.version) return showFeedback('分鏡尚未確認完成，這版不能開炒。');
   if (await blockChangedStoryboard()) return;
+  if (storyboard.current.imported_script && storyboard.simulation?.status !== 'simulation_ready')
+    return showFeedback('蕉彌還沒備好 H3 六欄，請等備稿完成。');
   if (!canCookStoryboard(storyboard.current)) return showFeedback('分鏡尚未確認完成，這版不能開炒。');
   if (storyboardShowVersion && storyboardShowVersion !== storyboard.current.version)
     return showFeedback('請切回目前版本，再確認開炒。');
@@ -2625,10 +2637,10 @@ function looksLikeActScript(value) {
   return /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
     /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?SHOT[ \t]*\d+/im.test(value);
 }
-async function importActScript(raw, preview) {
+async function importActScript(raw) {
   if (job || pending || restoring || storyboard?.state === 'writing')
     return showFeedback('請在未開拍的桌子匯入 ACT 原稿。');
-  if (!directorEnabled && preview) return showFeedback('蕉彌 27B 還沒連線，原稿已保留。');
+  if (!directorEnabled) return showFeedback('蕉彌 27B 還沒連線，原稿已保留。');
   pending = true;
   showFeedback('');
   render();
@@ -2637,7 +2649,7 @@ async function importActScript(raw, preview) {
     const settings = await firstRequest('', dishSeconds());
     if (!saveTable()) return;
     const result = await storyboardPost('storyboard', {action: 'import_script', table: tableId, story: raw, settings,
-      preview, composer_seconds: String(dishSeconds())}, '匯入逐鏡 ACT');
+      preview: true, composer_seconds: String(dishSeconds())}, '匯入逐鏡 ACT');
     storyboard = result;
     $('shared').value = result.current.settings.kitchen_shared_setup;
     storyboardFocus = storyboardAuto = storyboardShowVersion = null;
@@ -2646,7 +2658,7 @@ async function importActScript(raw, preview) {
     savePending();
     directorTurns.push({role: 'user', content: raw}, {role: 'assistant',
       content: '已匯入 ' + result.current.acts.length + ' 段 ACT，保留原稿。' +
-        (preview ? '27B 正在備稿，不送 H3。' : '分鏡可查看，尚未開拍。')});
+        (result.test_error ? '備稿沒有啟動，原稿仍可查看。' : '27B 正在備稿，不送 H3。')});
     $('menu').value = '';
     autoGrow();
     saveTable();
@@ -2688,7 +2700,7 @@ $('native-start').onclick = () => submitNative('start');
 async function submitNative(action) {
   if (!nativeMode || job || !canOrder() || storyboard?.state === 'writing' || storyboard?.current?.prompt_test) return;
   const raw = $('menu').value.trim();
-  if (looksLikeActScript(raw) && !looksLikeNative(raw)) return importActScript(raw, true);
+  if (looksLikeActScript(raw) && !looksLikeNative(raw)) return importActScript(raw);
   if (!looksLikeNative(raw)) return showFeedback('請貼上逐鏡 ACT，或完整 H3 六欄全咒。');
   pending = true;
   showFeedback('');
@@ -2723,7 +2735,7 @@ $('menu-form').onsubmit = event => {
   event.preventDefault();
   const menu = $('menu').value.trim();
   if (!menu || !(canOrder() || canChat())) return;
-  if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu, nativeMode);
+  if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu);
   if (nativeMode) return submitNative('validate');
   if (looksLikeNative(menu)) return showFeedback('看起來是 H3 全咒。請切到「手動全咒」再檢查或開拍。');
   if (job && canOrder() && CAST_COMMAND.test(menu)) return castOrder(menu);
@@ -2989,19 +3001,36 @@ function renderRestart() {
   button.title = working || restartState.busy ? '蕉彌還在忙，請先停爐或等這道炒完。'
     : '重啟本機丹爐（ComfyUI 與短片服務）；重啟後會恢復已儲存的對話。';
 }
+function storyboardPrepMeter() {
+  const plan = storyboard?.current;
+  const simulation = storyboard?.simulation;
+  const stage = job?.status === 'preparing_h3'
+    ? {status: job.status, prep: job.h3_prep}
+    : !job && plan?.imported_script && plan.preview_job_id ? simulation : null;
+  if (!stage) return storyboard?.state === 'writing' && !job ? {label: '蕉彌寫分鏡中', tone: 'active'} : null;
+  if (['planning_story', 'preparing_h3', 'running', 'simulating_render'].includes(stage.status)) {
+    const done = stage.prep?.completed ?? 0;
+    const total = stage.prep?.total ?? plan?.windows?.length;
+    return {label: total ? '27B 備稿 ' + done + '/' + total : '27B 備稿中', tone: 'active'};
+  }
+  if (stage.status === 'simulation_ready') return {label: '六欄已備好', tone: 'ready'};
+  if (['error','interrupted','cancelled'].includes(stage.status)) return {label: '27B 備稿未完成', tone: 'error'};
+  return null;
+}
 function renderDirectorMeter() {
   renderChatActivity();
   const meter = $('director-meter');
   meter.hidden = !directorEnabled || job?.status === 'retaking';
+  const prep = !directorThinking && storyboardPrepMeter();
   const phase = directorRequestFailed ? 'error' : directorStatus.phase;
   const labels = {idle: '待命', connecting: '送出中', loading: '載入 27B', context: '整理上下文',
     thinking: '推理中', tools: '查資料', releasing: '釋放顯存', ready: '已回覆',
     error: '回覆失敗', offline: '後端未回應'};
   const active = ['connecting', 'loading', 'context', 'thinking', 'tools', 'releasing'].includes(phase);
-  meter.dataset.tone = phase === 'error' || phase === 'offline' ? 'error'
-    : active ? 'active' : phase === 'ready' ? 'ready' : 'idle';
-  $('director-phase').textContent = labels[phase] ?? labels.idle;
-  $('director-time').textContent = active && Number.isInteger(directorStatus.seconds)
+  meter.dataset.tone = prep?.tone ?? (phase === 'error' || phase === 'offline' ? 'error'
+    : active ? 'active' : phase === 'ready' ? 'ready' : 'idle');
+  $('director-phase').textContent = prep?.label ?? labels[phase] ?? labels.idle;
+  $('director-time').textContent = !prep && active && Number.isInteger(directorStatus.seconds)
     ? directorStatus.seconds + 's' : '';
 }
 
