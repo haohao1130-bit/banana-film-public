@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id);
 let active=null,timer,selected=Array(9).fill(null),imageURLs=[],currentJob=null,stopRequested=null;
 const terminal=['done','error','cancelled','interrupted','script_ready'];
+const presetAssetIds=new WeakMap();
 async function api(path,options){const response=await fetch(path,options);const data=await response.json();if(!response.ok||data.error&&!data.id)throw Object.assign(Error(data.error||'請求失敗'),{code:data.code});return data;}
 function busy(value){$('mode').disabled=value;$('generate').disabled=value;$('direct-render').disabled=value;for(let i=1;i<=9;i++){ $('image-'+i).disabled=value;$('remove-'+i).disabled=value;}$('open-project').disabled=value;$('refresh-projects').disabled=value;$('stop').hidden=!value;$('stop-hint').hidden=!value;$('stop').disabled=stopRequested===active;$('stop').textContent=stopRequested===active?'已要求停爐・立即中斷…':'🚨 緊急停爐｜立即中斷';$('projector').classList.toggle('working',value);}
 function refs(){closeImageMentions();for(const url of imageURLs)URL.revokeObjectURL(url);imageURLs=[];selected.forEach((file,i)=>{const img=$('preview-'+(i+1));img.hidden=!file;if(file){img.src=URL.createObjectURL(file);imageURLs.push(img.src);}else img.removeAttribute('src');$('name-'+(i+1)).textContent=file?file.name:'尚未選圖';});}
@@ -28,6 +29,103 @@ $('prompt').addEventListener('keydown',e=>{if(e.isComposing||imageMention.compos
 $('prompt').addEventListener('keyup',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))updateImageMentions(e);});
 $('mode').addEventListener('change',closeImageMentions);
 async function upload(file){return api('api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name)},body:file});}
+async function filmAssetId(file){
+ const prior=presetAssetIds.get(file);if(prior)return prior;
+ const data=await upload(file);presetAssetIds.set(file,data.id);return data.id;
+}
+function storyWithCommonSettings(story, shared, auto){
+ shared=shared.trim();
+ if(!shared || !auto)return story;
+ if(/^[ \t]*【(?:共同設定|共同設置|共用設定|共通設定|固定設定|全域設定|全局設定)】/m.test(story))
+  throw Error('故事內已有【共同設定】。請把那段移到上方共同設定，或清空上方欄位，避免兩版衝突。');
+ return ['【共同設定】', shared, '', story].join('\n');
+}
+function filmPresetBusy(){return $('mode').disabled;}
+let filmPresetRows=[],filmPresetRequest=false;
+function filmPresetMessage(message){$('film-preset-status').textContent=message;}
+function previewFilmPreset(){
+ const p=filmPresetRows.find(row=>row.id===$('film-preset-list').value);
+ const target=$('film-preset-preview');target.replaceChildren();
+ $('film-preset-load').disabled=!p||Boolean(p.missing?.length)||filmPresetRequest;
+ if(!p){target.hidden=true;return;}
+ target.hidden=false;
+ const pre=document.createElement('pre');pre.textContent=p.shared||'（只有參考圖）';
+ const note=document.createElement('p');
+ const changes=Array.from({length:8},(_,i)=>p.slots?.[i]
+  ? '@圖片'+(i+1)+(p.missing?.includes(i+1)?' 缺檔':' 換成組合圖')
+  : selected[i]?'@圖片'+(i+1)+' 清空':null).filter(Boolean);
+ note.textContent=(changes.join('、')||'沒有圖格要更換')+'。圖片9和故事不會改。';
+ target.append(note,pre);
+}
+async function listFilmPresets(){
+ const data=await api('api/film/kitchen/presets');
+ if(!Array.isArray(data))throw Error('讀不到組合庫。');
+ return data;
+}
+function showFilmPresets(rows, id){
+ filmPresetRows=rows;
+ const menu=$('film-preset-list');
+ menu.replaceChildren(new Option(rows.length?'選擇組合並預覽':'目前沒有組合',''),
+  ...rows.map(p=>new Option(p.name,p.id)));
+ if(id && rows.some(p=>p.id===id))menu.value=id;
+ previewFilmPreset();
+}
+async function refreshFilmPresets(){
+ try{showFilmPresets(await listFilmPresets(),$('film-preset-list').value);}
+ catch(e){filmPresetMessage(e.message);}
+}
+async function saveFilmPreset(){
+ if(filmPresetRequest||filmPresetBusy())return filmPresetMessage('請等目前工作完成，再另存組合。');
+ const name=$('film-preset-name').value.trim(),shared=$('film-shared').value.trim();
+ const files=selected.slice(0,8);
+ if(!name || Array.from(name).length>40)return filmPresetMessage('請填 1–40 字的組合名稱。');
+ if(!shared&&!files.some(Boolean))return filmPresetMessage('共同設定與前八格都是空的。');
+ if(/@(?:圖片|图片|image)\s*9\b|<\s*(?:Picture|Image)\s*9\s*>/i.test(shared))
+  return filmPresetMessage('共用組合只有八格。要存這張圖，請把圖9移到前八格並改好綁定。');
+ filmPresetRequest=true;$('film-preset-save').disabled=true;previewFilmPreset();
+ try{
+  const rows=await listFilmPresets();
+  if(rows.some(row=>row.name===name))throw Error('已有同名組合。請換個名字另存，不覆蓋原本的。');
+  const slots=[];for(const file of files)slots.push(file?await filmAssetId(file):null);
+  const result=await api('api/film/kitchen/preset_save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,shared,slots})});
+  showFilmPresets(result,result.find(row=>row.name===name)?.id);
+  filmPresetMessage('已另存「'+name+'」。鐵板燒也會看得到。');
+ }catch(e){filmPresetMessage(e.message);}
+ finally{filmPresetRequest=false;$('film-preset-save').disabled=false;previewFilmPreset();}
+}
+async function loadFilmPreset(){
+ if(filmPresetRequest||filmPresetBusy())return filmPresetMessage('請等目前工作完成，再載入組合。');
+ const p=filmPresetRows.find(row=>row.id===$('film-preset-list').value);
+ if(!p || p.missing?.length)return;
+ const before=selected.slice(),old=$('film-shared').value;
+ filmPresetRequest=true;previewFilmPreset();
+ try{
+  const files=await Promise.all(Array.from({length:8},async(_,i)=>{
+   const id=p.slots?.[i];if(!id)return null;
+   const result=await fetch('api/film/kitchen/asset?id='+encodeURIComponent(id));
+   if(!result.ok)throw Error('@圖片'+(i+1)+' 無法載入，現有圖片與設定未變更。');
+   const blob=await result.blob();
+   const extensions={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'};
+   if(!extensions[blob.type])throw Error('@圖片'+(i+1)+' 不是可用的圖片。');
+   const file=new File([blob],p.name+' 圖片'+(i+1)+'.'+extensions[blob.type],{type:blob.type});
+   presetAssetIds.set(file,id);return file;
+  }));
+  if(filmPresetBusy()||p.id!==$('film-preset-list').value||old!==$('film-shared').value||
+     selected.some((file,i)=>file!==before[i]))throw Error('設定已變動，這次未套用，請重新預覽。');
+  selected=[...files, before[8]];
+  for(let i=1;i<=8;i++)$('image-'+i).value='';
+  $('film-shared').value=p.shared||'';
+  $('film-preset-name').value=p.name;
+  refs();updateFilmControls();
+  filmPresetMessage('已載入「'+p.name+'」。故事與圖片9都沒改。');
+ }catch(e){filmPresetMessage(e.message);}
+ finally{filmPresetRequest=false;previewFilmPreset();}
+}
+$('film-presets').addEventListener('toggle',()=>{if($('film-presets').open)void refreshFilmPresets();});
+$('film-preset-refresh').onclick=refreshFilmPresets;
+$('film-preset-list').onchange=previewFilmPreset;
+$('film-preset-save').onclick=saveFilmPreset;
+$('film-preset-load').onclick=loadFilmPreset;
 function renderPrompt(){const index=Number($('prompt-segment').value);$('rewritten-prompt').value=currentJob?.segments?.[index]?.prompt||'';}
 $('prompt-segment').onchange=renderPrompt;
 $('copy-prompt').onclick=async()=>{try{await navigator.clipboard.writeText($('rewritten-prompt').value);$('copy-feedback').textContent='已複製';}catch{$('rewritten-prompt').select();$('copy-feedback').textContent='請長按選取文字複製。';}};
@@ -145,10 +243,10 @@ $('refresh-projects').onclick=()=>projects().catch(e=>$('status').textContent=e.
 $('open-project').onclick=async()=>{if(!$('projects').value)return;clearTimeout(timer);active=$('projects').value;localStorage.setItem('banana_film_job',active);await poll();};
 $('resume-project').onclick=async()=>{try{busy(true);await api('api/mv/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:active})});await poll();}catch(e){busy(false);$('status').textContent=e.message;}};
 $('stop').onclick=async()=>{if(!active||stopRequested===active)return;stopRequested=active;$('stop').disabled=true;$('stop').textContent='正在送出停爐要求…';try{const result=await api('api/mv/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:active})});if(result?.message)$('status').textContent=result.message;if(result?.interruption==='not_running'){stopRequested=null;$('stop').disabled=false;$('stop').textContent='🚨 緊急停爐｜立即中斷';}else{$('stop').textContent='已要求停爐・立即中斷…';}}catch(e){stopRequested=null;$('stop').disabled=false;$('stop').textContent='🚨 緊急停爐｜立即中斷';$('status').textContent=e.message;}};
-$('form').onsubmit=async event=>{event.preventDefault();const direct=event.submitter?.id==='direct-render';const samplingSteps=Number($('sampling_steps').value);try{if(storyLength($('prompt').value)>STORY_LIMIT)throw Error('故事最多 30000 字，請刪減後再送出。');const modeAtSubmit=$('mode').value;const limit=modeAtSubmit==='chain'?8:9;if(selected.filter(Boolean).length>limit)throw Error(`最多 ${limit} 張參考圖。`);busy(true);clearTimeout(timer);$('activity').textContent='場記備料｜正在上傳參考圖片';$('status').textContent='正在建立新作品…';const slots=[];for(const file of selected)slots.push(file?(await upload(file)).id:null);const widths={'720p':{'16:9':1280,'9:16':720,'4:5':720,'1:1':720},'480p':{'16:9':854,'9:16':480,'4:5':480,'1:1':480}};const chosenDuration=$('max-seconds').value;
+$('form').onsubmit=async event=>{event.preventDefault();const direct=event.submitter?.id==='direct-render';const samplingSteps=Number($('sampling_steps').value);try{const story=storyWithCommonSettings($('prompt').value,$('film-shared').value,$('auto-director').checked);if(storyLength(story)>STORY_LIMIT)throw Error('共同設定加故事最多 30000 字，請刪減後再送出。');const modeAtSubmit=$('mode').value;const limit=modeAtSubmit==='chain'?8:9;if(selected.filter(Boolean).length>limit)throw Error(`最多 ${limit} 張參考圖。`);busy(true);clearTimeout(timer);$('activity').textContent='場記備料｜正在上傳參考圖片';$('status').textContent='正在建立新作品…';const slots=[];for(const file of selected)slots.push(file?await filmAssetId(file):null);const widths={'720p':{'16:9':1280,'9:16':720,'4:5':720,'1:1':720},'480p':{'16:9':854,'9:16':480,'4:5':480,'1:1':480}};const chosenDuration=$('max-seconds').value;
 const customDuration=chosenDuration==='custom'?Number($('custom-seconds').value):null;
 if(chosenDuration==='custom'&&(!Number.isFinite(customDuration)||customDuration<6||customDuration>300))throw Error('自訂全片秒數需介於 6–300 秒。');
-const body={face_refine:$('face_refine').checked,upscale_1080p:$('upscale_1080p').checked,upscale_resolution:1440,face_refine_reference:Number($('face_refine_reference').value),face_refine_reference_2:$('face_refine_reference_2').value ? Number($('face_refine_reference_2').value) : null,script_review:!direct,project_name:$('project-name').value,prompt:$('prompt').value,image_slots:slots,
+const body={face_refine:$('face_refine').checked,upscale_1080p:$('upscale_1080p').checked,upscale_resolution:1440,face_refine_reference:Number($('face_refine_reference').value),face_refine_reference_2:$('face_refine_reference_2').value ? Number($('face_refine_reference_2').value) : null,script_review:!direct,project_name:$('project-name').value,prompt:story,image_slots:slots,
 auto_director:$('auto-director').checked,rewriter_thinking:$('auto-director').checked&&$('rewriter_thinking').checked,genres:$('auto-director').checked?genreKeys.filter(k=>$('genre-'+k).checked):[],
 duration_preference:chosenDuration==='prompt'?'prompt':chosenDuration==='custom'?'custom':'selector',
 max_seconds:chosenDuration==='prompt'?300:chosenDuration==='custom'?customDuration:Number(chosenDuration),segment_seconds:$('segment').value==='auto'?'auto':Number($('segment').value),sampling_steps:samplingSteps,visual_style:$('visual-style').value,sound_mode:$('sound-mode').value,mode:modeAtSubmit,aspect:$('aspect').value,width:widths[$('resolution').value][$('aspect').value],intensity:$('intensity').value,seed:$('seed').value,kitchen_attention:$('kitchen').checked,sparse_attention:$('sparse').checked,motion_lora:$('motion').checked,rewrite_retries:2};const job=await api(direct?'api/film/start':'api/film/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});active=job.id;localStorage.setItem('banana_film_job',active);renderJob(job);if(job.request?.mode!==modeAtSubmit)throw Error(`已建立作品 ${job.id}，但接續模式不一致：送出 ${modeAtSubmit}，後端回傳 ${job.request?.mode||'未提供'}。請勿直接開拍，先檢查設定。`);await poll();}catch(error){busy(false);$('status').textContent=error.message;}};
@@ -178,6 +276,7 @@ $('script-save').onclick=()=>scriptAction('script');$('script-render').onclick=(
 
 function updateFilmControls(){
  const auto=$('auto-director').checked;
+  $('film-shared-hint').textContent=auto?'共同設定會隨故事傳給導演；組合不含本次故事、台詞或分鏡。':'手動全咒不會自動加上共同設定；參考圖仍沿用。';
  $('rewriter_thinking').disabled=!auto;
  $('manual-h3-help').hidden=auto;
  for(const genre of genreKeys)$('genre-'+genre).disabled=!auto;
