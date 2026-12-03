@@ -535,3 +535,18 @@ body { background: var(--bg); }
 .history-entry { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 6px; }
 .history-trash { min-height: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); cursor: pointer; }
 .history-trash:hover { color: #ffabab; border-color: #a45454; }
+
+/* Single-clip editing has its own primary action, separate from the project master. */
+.clip-rewrite-bar { display: grid; gap: 4px; padding: 6px 0; background: var(--panel); }
+.clip-rewrite-bar p { margin: 0; }
+.clip-rewrite-actions { margin: 0; }
+.clip .clip-rewrite-actions .btn { min-height: 44px; }
+.clip-rewrite-actions [aria-busy="true"] { opacity: .78; }
+@media (max-width: 540px) {
+  .clip-rewrite-bar { position: sticky; top: 0; z-index: 2; }
+  .clip-rewrite-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .clip .clip-rewrite-actions .btn { flex: 1 1 9rem; min-height: 48px; justify-content: center; }
+  #footage:has(.clip-retake[open]) #footage-next .btn.primary {
+    background: var(--panel-2); color: var(--text); border-color: var(--line);
+  }
+}

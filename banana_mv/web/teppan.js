@@ -738,6 +738,8 @@ function clipEditor(clip, i, clips, allowContinue = false) {
   });
   function refresh() {
     prepare.disabled = !board.value.trim() || draft.busy || pending || !idle.has(job.status);
+    prepare.classList.toggle('primary', !draft.prompt);
+    prepare.setAttribute('aria-busy', String(draft.busy));
     submit.hidden = !draft.prompt;
     submit.disabled = draft.busy || pending || !idle.has(job.status);
     status.textContent = draft.error || (draft.busy ? '只重配這段，尚未開拍。' : draft.prompt
@@ -751,7 +753,9 @@ function clipEditor(clip, i, clips, allowContinue = false) {
     refresh();
   });
   refresh();
-  const actions = el('div', {className: 'actions'}, [prepare, submit]);
+  const actions = el('div', {className: 'clip-rewrite-bar'}, [
+    el('div', {className: 'actions clip-rewrite-actions'}, [prepare, submit]), status
+  ]);
 
   const advancedActions = el('div', {className: 'actions'}, [
     btn('依意見直接補拍', () => {
@@ -768,13 +772,12 @@ function clipEditor(clip, i, clips, allowContinue = false) {
     el('summary', {text: '進階：直接改 H3 提示詞'}), prompt, note, advancedActions
   ]);
   const box = el('div', {className: 'clip-editor'}, [
-    el('label', {text: '這一段的中文分鏡'}), board, status, actions, preview, advanced
+    el('label', {text: '這一段的中文分鏡'}), actions, board, preview, advanced
   ]);
   const position = clips.indexOf(clip);
   if (allowContinue && position < clips.length - 1 && job.status !== 'done') {
     actions.append(btn('保留這段，重拍後續', () => act('film/kitchen/continue', {index}), true));
   }
-  box.append(actions);
   return box;
 }
 // 上菜後：單段下載、單段升 2K，拿去自己剪。
@@ -1275,6 +1278,18 @@ function renderComfyProgress(status, segment) {
   if (measured && sampling && task.value < task.max && Number.isFinite(task.seconds_per_unit) && task.seconds_per_unit > 0) {
     label += ' · 約 ' + Math.ceil((task.max - task.value) * task.seconds_per_unit) + ' 秒';
   }
+  if (status === 'retaking') {
+    const ids = job.retake?.indices ?? [];
+    const target = Number.isInteger(job.retake?.current) ? job.retake.current : ids[0];
+    const name = Number.isInteger(target) ? '第 ' + clipNumber(target) + ' 段' : '片段';
+    const take = job.segments?.[target]?.takes?.find(row => row.id === job.retake?.takes?.[String(target)]);
+    label = take?.status === 'rewriting' || writing ? '正在重配' + name + '提示詞'
+      : (task?.state === 'queued' || take?.status === 'waiting') ? name + '補拍排隊中'
+      : task?.state === 'finished' ? '正在整理' + name + '補拍結果'
+      : task?.state === 'failed' || task?.state === 'interrupted' ? name + '補拍中斷'
+      : '正在補拍' + name;
+    if (measured && sampling) label += ' · ' + task.value + ' / ' + task.max + ' 步';
+  }
   if ($('comfy-stage').textContent !== label) $('comfy-stage').textContent = label;
   const bar = $('comfy-count');
   bar.hidden = !measured;
@@ -1299,6 +1314,7 @@ function render() {
     retaking: '重炒中',
     error: '製作暫停', cancelled: '已停爐', interrupted: '製作中斷'
   };
+  $('status').hidden = status === 'retaking';
   $('status').textContent = messages[status] || (working ? '準備鐵板中…' : '鐵板就位');
   $('progress').hidden = status !== 'running' || !clips.length;
   $('progress').max = clips.length || 1;
@@ -2695,7 +2711,7 @@ function renderRestart() {
 function renderDirectorMeter() {
   renderChatActivity();
   const meter = $('director-meter');
-  meter.hidden = !directorEnabled;
+  meter.hidden = !directorEnabled || job?.status === 'retaking';
   const phase = directorRequestFailed ? 'error' : directorStatus.phase;
   const labels = {idle: '待命', connecting: '送出中', loading: '載入 27B', context: '整理上下文',
     thinking: '推理中', tools: '查資料', releasing: '釋放顯存', ready: '已回覆',
