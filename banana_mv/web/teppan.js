@@ -839,7 +839,8 @@ function renderFootageFooter() {
   const readyAttempt = latestReadyAttempt(dish);
   const ready = readyAttempt >= 0;
   const first = !job?.video && job?.status === 'kitchen_ready' && ready;
-  const rebuild = Boolean(job?.video && swapped);
+  const adoptedAll = Boolean(job?.kitchen?.dishes.length && job.kitchen.dishes.every(d => d.selected !== undefined));
+  const rebuild = Boolean(swapped && (job?.video || adoptedAll));
   foot.hidden = !first && !rebuild;
   if (foot.hidden) { foot.replaceChildren(); return; }
   const selected = dish?.selected !== undefined;
@@ -952,7 +953,8 @@ function buildMessages(footage, finalFilm) {
             : dish.selected !== undefined ? '這版沒有採用。'
             : `炒好了！${clips.length} 段、共 ${total.toFixed(1)} 秒` + (attempt.native_h3 ? '（H3 全咒直上）' : '') + '，先試試看：';
           const fallbackActive = job.status === 'kitchen_ready' && v === latestReady;
-          const editable = clipEditable(lastDish, lastAttempt || fallbackActive, dish);
+          const adoptedBeforeAssembly = accepted && job.status === 'kitchen_ready' && !job.kitchen?.serving;
+          const editable = adoptedBeforeAssembly || clipEditable(lastDish, lastAttempt || fallbackActive, dish);
           const grid = el('div', {className: 'clips'}, previews.map(({clip, i}) => {
             const take = shownTake(clip);
             const box = el('div', {className: 'clip'}, [videoNode(take?.preview ?? clip.preview),
@@ -963,7 +965,7 @@ function buildMessages(footage, finalFilm) {
             const prompt = take?.prompt ?? clip.prompt;
             if (served) box.append(...servedClipTools(clip, i).filter(Boolean));
             if (editable) box.append(el('details', {className: 'clip-retake', attrs: {'data-clip-retake': d + ':' + v + ':' + i}},
-              [el('summary', {text: '補拍這段'}), clipEditor(clip, i, clips, lastAttempt)]));
+              [el('summary', {text: '補拍這段'}), clipEditor(clip, i, clips, lastAttempt && !accepted)]));
             else if (served) box.append(el('details', {className: 'clip-retake', attrs: {'data-clip-retake': d + ':' + v + ':' + i}},
               [el('summary', {text: '補拍這段'}), clipEditor(clip, i, clips)]));
             else if (prompt) box.append(el('details', {}, [el('summary', {text: 'H3 提示詞'}), el('pre', {text: prompt})]));
@@ -1022,10 +1024,13 @@ function buildMessages(footage, finalFilm) {
     const dish = latestDish();
     if (job.status === 'kitchen_ready' && dish?.selected !== undefined && !job.kitchen?.serving) {
       const preferUpscale = upscaleAvailable && $('upscale').checked;
-      const original = btn('合成成片', () => perform('serve', {upscale: false}), !preferUpscale);
-      const raised = upscaleAvailable ? btn('合成並升丹 2K', () => perform('serve', {upscale: true}), preferUpscale) : null;
+      const hasPending = (job.kitchen.dishes ?? []).every(d => d.selected !== undefined)
+        && Object.keys(job.pending_takes ?? {}).length > 0;
+      const original = btn(hasPending ? '合成新版' : '合成成片',
+        hasPending ? combineQueuedTakes : () => perform('serve', {upscale: false}), !preferUpscale || hasPending);
+      const raised = upscaleAvailable && !hasPending ? btn('合成並升丹 2K', () => perform('serve', {upscale: true}), preferUpscale) : null;
       finalFilm.push(bubble('bot', [
-        para('片段已採用，可以合成整部影片。'),
+        para(hasPending ? '有新選的片段，合成新版會一併換上，不重拍。' : '片段已採用，可以合成整部影片。'),
         el('div', {className: 'actions'}, preferUpscale ? [raised, original] : [original, raised])
       ]));
     }
