@@ -23,12 +23,13 @@ _DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
 _SHOT = re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
 _AUTHORED_SHOT = re.compile(r'^[ \t]*鏡頭[ \t]+([0-9]+)[ \t]*[｜|]', re.M)
 _SCRIPT_ONLY = '當段劇情（原稿未指定鏡頭或切點'
+_LANGUAGE_LABEL = re.compile(r'^\s*\[[^\]\n]+\]\s*')
 _EXPLICIT_DIALOGUE = re.compile(
-    r'(?<![A-Za-z0-9])(?:S[1-8]|NPC[0-9]+)(?:\s*[（(][^）)\n]+[）)])?\s*[：:]\s*「([^」]+)」',
+    r'(?<![A-Za-z0-9])(S[1-8]|NPC[0-9]+)(?:\s*[（(][^）)\n]+[）)])?\s*[：:]\s*「([^」]+)」',
     re.I,
 )
 _AUDIO_DIALOGUE = re.compile(
-    r'Audio\s*[：:]\s*\[\s*(?:S[1-8]|NPC[0-9]+)\s*[｜|][^\]]*\]\s*「([^」]+)」',
+    r'Audio\s*[：:]\s*\[\s*(S[1-8]|NPC[0-9]+)\s*[｜|][^\]]*\]\s*「([^」]+)」',
     re.I,
 )
 _H3_SHOT_BODY = re.compile(
@@ -160,9 +161,9 @@ def pin_imported_cuts(prompt, commission):
     return prompt[:body.start(1)] + block + prompt[body.end(1):]
 
 
-def pin_imported_dialogue(prompt, locks):
+def pin_imported_dialogue(prompt, locks, event=''):
     from banana_mv.direction_contract import _line_key, _definition_rows
-    if not locks or not (body := _H3_SHOT_BODY.search(prompt)):
+    if not (body := _H3_SHOT_BODY.search(prompt)):
         return prompt
     refs = _definition_rows(prompt.split('summary:', 1)[0])
     binding = {}
@@ -171,17 +172,40 @@ def pin_imported_dialogue(prompt, locks):
         matches = [n for n,row in refs.items() if set(re.findall(r'<Picture \d+>', row)) == {lock['reference']}]
         if len(matches) == 1 and lock.get('role'):
             binding.setdefault(key, set()).add((matches[0], lock['role'], lock['line']))
+    # NPC1–8 do not occupy the eight picture-backed S roles. Give them
+    # stable distinct voice tags, but only with a uniquely named subject.
+    known = {(key, next(iter(items))[2]) for key, items in binding.items() if len(items) == 1}
+    known_keys = {key for key, _ in known}
+    for role, line in _scripted_lines(event):
+        key = _line_key(line)
+        if key in known_keys or not re.fullmatch(r'NPC[1-8]', role):
+            continue
+        matches = [n for n, row in refs.items()
+                   if not re.search(r'<Picture \d+>', row)
+                   and re.search(r'(?<![A-Za-z0-9])' + role + r'(?![A-Za-z0-9])', row, re.I)]
+        if len(matches) == 1:
+            binding.setdefault(key, set()).add((matches[0], 'S' + str(8 + int(role[3:])), line))
     block, chunks, cursor = body[1], [], 0
+    # Replace the whole old speech cue rather than appending a second one.
+    # Real writers often add "says in a ... voice" before their dialogue.
+    cue = re.compile(
+        r'<Subject \d+>\s*(?:\(S\d+\)\s*)?'
+        r'(?P<delivery>(?:says?|asks?|whispers?|replies|speaks?)\b[^<>.!?\n]{0,220}?)?'
+        r'\s*[,，：:]?\s*$', re.I,
+    )
     for m in _DIALOGUE.finditer(block):
-        local = re.sub(r'^\s*\[[^\]\n]+\]\s*', '', m[1]).strip()
+        local = _LANGUAGE_LABEL.sub('', m[1]).strip()
         mapped = binding.get(_line_key(local), ())
         if len(mapped) != 1:
             continue
         subject, role, line = next(iter(mapped))
         lead = block[cursor:m.start()]
-        lead = re.sub(r'<Subject \d+>\s*\(S\d+\)\s*(?:says?|asks?|whispers?)?\s*[,：:]?\s*$', '', lead, flags=re.I)
+        previous = cue.search(lead)
+        delivery = (previous['delivery'] or 'says').strip() if previous else 'says'
+        if previous:
+            lead = lead[:previous.start()]
         chunks.append(lead.rstrip(' ,:，：'))
-        chunks.append(f'\n<Subject {subject}> ({role}) says, <d>[Chinese] {line}</d>')
+        chunks.append(f'\n<Subject {subject}> ({role}) {delivery}, <d>[Chinese] {line}</d>')
         cursor = m.end()
     if not chunks:
         return prompt
@@ -223,20 +247,24 @@ def validate_generated(prompt, job, seg, locks=None):
                          + ' Use the English role description and stable <Subject N> in all sections; do not repeat the rejected Chinese phrase.')
 
 
+def _scripted_lines(event):
+    # The outgoing state can quote a prior line, but is not new dialogue.
+    source = re.split(r'(?m)^段尾接續[：:]', event, maxsplit=1)[0]
+    return [(role.upper(), line) for role, line in
+            _EXPLICIT_DIALOGUE.findall(source) + _AUDIO_DIALOGUE.findall(source)]
+
+
 def _validate_scripted_text_dialogue(prompt, event, locks, sound_mode):
     # Picture-backed speakers still use the strict subject/voice validator above.
     # For an explicit named line with no reference picture, check exact text
     # instead of treating it as invented or allowing arbitrary quoted prose.
     from banana_mv.direction_contract import _line_key
-    # Do not mistake an outgoing continuity note for newly commissioned speech.
-    event = re.split(r'(?m)^段尾接續[：:]', event, maxsplit=1)[0]
-    explicit = [] if sound_mode == 'ambient' else [
-        *(_EXPLICIT_DIALOGUE.findall(event)), *(_AUDIO_DIALOGUE.findall(event))]
+    explicit = [] if sound_mode == 'ambient' else [line for _, line in _scripted_lines(event)]
     fixed = [lock['line'] for lock in locks if _CJK.search(lock['line'])]
     exact = {_line_key(line) for line in explicit if _CJK.search(line)} - {_line_key(line) for line in fixed}
     heard = set()
     for match in _DIALOGUE.finditer(prompt):
-        line = match[1]
+        line = _LANGUAGE_LABEL.sub('', match[1])
         if not _CJK.search(line):
             continue
         key = _line_key(line)
@@ -331,6 +359,22 @@ def prepare_all(job, cfg, originals, write_prompt):
     work = app.job_dir(job['id'])
     job['status'] = 'preparing_h3'
     job['h3_prep'] = {'writer': WRITER_ID, 'completed': 0, 'total': len(segments)}
+    preview_work, preview_originals, preview_hashes = None, [], {}
+    if preview_id := job['request'].get('verified_teppan_preview'):
+        if job.get('prompt_test'):
+            raise ValueError('備稿測試不得引用另一桌的提示詞。')
+        preview = app.read_state(preview_id)
+        if (not preview.get('prompt_test') or preview.get('status') != 'simulation_ready' or
+                preview['request'].get('storyboard_version') != job['request']['storyboard_version']):
+            raise ValueError('這版的六欄備稿尚未完成或已換版。')
+        preview_work = app.job_dir(preview_id)
+        preview_originals = [app.backend.safe_child(preview_work, path) for path in preview['sources']['images']]
+        if len(preview_originals) != len(originals):
+            raise ValueError('備稿與開拍的圖片數不同；請先重備稿。')
+        # Recreate the preview receipt using the current byte hashes but the
+        # old paths, because checkpoint receipts also bind source paths.
+        preview_hashes = {str(old): hashes[str(new)] for old, new in zip(preview_originals, originals)}
+
     def checkpoint(seg, fingerprint):
         index = seg['index']
         prompt_file = work / f'{index:02d}_prompt_v1.txt'
@@ -350,6 +394,20 @@ def prepare_all(job, cfg, originals, write_prompt):
             raise ValueError('已保存的 27B H3 稿件驗證失敗；保留原檔不自動覆蓋：' + str(error)) from error
         return prompt
 
+    def import_preview_prompt(seg, fingerprint):
+        index = seg['index']
+        old_receipt = json.loads((preview_work / f'{index:02d}_prompt_27b.json').read_text(encoding='utf-8'))
+        expected = _fingerprint(job, seg, preview_originals, preview_hashes, guide_hash)
+        if old_receipt.get('fingerprint') != expected:
+            raise ValueError(f'ACT {index + 1:02d} 的備稿與現在的原稿、素材或規格不符；沒有送 H3。')
+        prompt = (preview_work / f'{index:02d}_prompt_v1.txt').read_text(encoding='utf-8')
+        validate_generated(prompt, job, seg)
+        _write_text_atomic(work / f'{index:02d}_prompt_v1.txt', prompt)
+        atomic_json(work / f'{index:02d}_prompt_27b.json', {**old_receipt, 'fingerprint': fingerprint,
+                    'reference_sha256': hashes})
+        seg.pop('refresh_prompt', None)
+        return prompt
+
     success = False
     try:
         offset = 0
@@ -365,6 +423,14 @@ def prepare_all(job, cfg, originals, write_prompt):
                 seg['prompt'] = prompt
                 offset += 1
                 job['h3_prep']['completed'] = offset
+        if preview_work:
+            for seg in segments:
+                check()
+                fingerprint = _fingerprint(job, seg, originals, hashes, guide_hash)
+                import_preview_prompt(seg, fingerprint)
+                job['h3_prep']['completed'] += 1
+                app.write_state(job)
+            offset = len(segments)
         app.write_state(job)
         if offset < len(segments):
             agent.ensure_bonsai_warm()

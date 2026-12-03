@@ -698,6 +698,13 @@ def cook(root, body, start):
         plan = data['current']
         if plan.get('job_id'):
             return {'id': plan['job_id']}
+        if plan.get('imported_script') and plan.get('preview_job_id'):
+            from banana_mv import server as app
+            preview = app.read_state(plan['preview_job_id'])
+            if (not preview.get('prompt_test') or preview['status'] != 'simulation_ready' or
+                    preview['request'].get('storyboard_version') != plan['version']):
+                raise ValueError('請先等這版的 27B 六欄備好，再開拍。')
+            req['verified_teppan_preview'] = preview['id']
         job = start(req)
         plan['job_id'] = job['id']
         _write(root, table, data)

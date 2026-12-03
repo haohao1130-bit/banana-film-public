@@ -827,7 +827,8 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             if req.get('teppan_h3_27b') and locks:
                 from banana_mv.direction_contract import clean_h3_non_shot_dialogue
                 normalized = clean_h3_non_shot_dialogue(normalized)
-            if job.get('kitchen') and locks:
+            if (job.get('kitchen') and locks and not
+                    (model_writer and req.get('teppan_h3_27b') and req.get('teppan_exact_act_times'))):
                 # Repair known authored voice IDs before the structural validator can reject missing tags.
                 from banana_mv.direction_contract import fix_speaker_tags
                 normalized, early_voice_fixes = fix_speaker_tags(normalized, locks, pin_authored_role=True)
@@ -838,7 +839,7 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 normalized = pin_imported_cuts(normalized, brief)
                 if req.get('teppan_exact_act_times'):
                     from film_v2.teppan_h3 import pin_imported_dialogue
-                    normalized = pin_imported_dialogue(normalized, locks)
+                    normalized = pin_imported_dialogue(normalized, locks, brief)
             prompt = validate_film_format(
                 normalized,seg['seconds'],req['sound_mode'],
                 shot_headings_only=bool(model_writer and req.get('teppan_h3_27b')))
