@@ -47,6 +47,8 @@ class NotebookTest(unittest.TestCase):
             return dict(title='Scene',shots=[dict(action=text,camera='Wide',cut='0-6')],ending=text,
                         continuity_changes=delta)
         def llm(sys, ctx):
+            if sys.startswith('你是場記稽核員'):
+                return dict(opening_conflict='',continuity_changes=ctx['proposed_changes'])
             if 'beats（' in sys:
                 return dict(outline='dance',beats=['A','B','C'],continuity_start=initial)
             if sys.startswith('修訂指定 ACT'):
@@ -86,3 +88,22 @@ class NotebookTest(unittest.TestCase):
             self.assertEqual(new_last['continuity']['start']['glove'],initial['glove'])
             self.assertEqual(new_last['continuity']['end']['coat'],coat)
             self.assertEqual(new_last['shots'][0]['action'],'Hisoka snaps with the glove')
+
+
+    def test_audit_catches_missing_in_progress_prop_and_rejects_conflict(self):
+        start = {'banana': 'The banana lies on the red velvet cushion.'}
+        holding = 'The inked banana is held in the clamp, above the still unstamped document.'
+        act = {'title':'Seal', 'ending':'The banana has ink but has not touched the paper.',
+               'shots':[{'action':'The clerk holds the inked banana in the clamp.'}]}
+        board._record(act, start)
+        with patch.object(board, '_ask', return_value={'opening_conflict':'','continuity_changes':{'banana':holding}}):
+            result = board._audit_handoff(act,start)
+        self.assertEqual(result['continuity']['end']['banana'],holding)
+        with patch.object(board, '_ask', return_value={'opening_conflict':'The opening wrongly resets the banana to its cushion.','continuity_changes':{}}):
+            with self.assertRaisesRegex(ValueError, '跨段接縫'):
+                board._audit_handoff(act,start)
+        def make(feedback):
+            if not feedback:
+                raise ValueError('state conflict')
+            return feedback
+        self.assertEqual(board._retry_handoff(make), 'state conflict')

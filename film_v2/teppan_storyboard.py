@@ -237,6 +237,43 @@ def _next_state(act, phase):
     return (act or {}).get('continuity', {}).get(phase, {})
 
 
+def _audit_handoff(act, incoming, previous_ending='', local_cue=''):
+    # No reference images and no long chat/outline: audit the observable seam.
+    # The draft's proposed deltas are not trusted as proof of what happened.
+    note = act.get('continuity', {})
+    if not note:
+        return act
+    result = _ask(
+        '你是場記稽核員，不是編劇。只核對本段第一鏡與前段段尾/入段場記是否接得上，再從已寫的鏡頭核對段尾。'
+        '物件的持有人、左右手、接觸位置、正在進行的動作與進度（拿起、夾著、已沾墨、未蓋章；食材生熟、是否翻面/刷醬/上桌）'
+        '都須交接。即使原草稿沒寫進變更表，只要鏡頭已發生就要補進；物件沒放回就不可記已歸位。'
+        '用同一 key 記物件本身的最終狀態，一件一筆，不得補畫面沒發生的事。明確指定時空轉場不算矛盾。'
+        '只回 JSON：opening_conflict（無矛盾回空字串；有時寫清楚哪一件物品或動作在哪裡衝突），'
+        'continuity_changes（本段完整且已核對的變更表，沿用 incoming 的穩定 key）。' + notebook.NOTEBOOK_RULE,
+        {'incoming_continuity': incoming, 'previous_ending': previous_ending, 'local_cue': local_cue,
+         'shots': [s['action'] for s in act['shots']], 'ending': act['ending'],
+         'proposed_changes': note['changes']},
+    )
+    conflict = result['opening_conflict']
+    if not isinstance(conflict, str):
+        raise ValueError('場記稽核未回傳開場檢查。')
+    if conflict.strip():
+        raise ValueError('跨段接縫不一致：' + _text(conflict, 360))
+    act['continuity_changes'] = notebook.normalize(result['continuity_changes'])
+    return _record(act, incoming)
+
+
+def _retry_handoff(make):
+    correction = ''
+    for trial in range(2):
+        try:
+            return make(correction)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+            if trial:
+                raise
+            correction = str(exc)[:450]
+
+
 def _retry(write):
     for attempt in range(2):
         try:
@@ -285,6 +322,7 @@ def _run(root, table, data, gpu_lock, outline_only):
                        'incoming_continuity': current_state,
                        'window': plan['windows'][index], 'incoming': incoming, 'next_act': next_act,
                        'outline': plan['outline'], 'shared': plan['settings']['kitchen_shared_setup']}
+            raw_revision_fields = set()
             if rev['shot'] is None:
                 updated = _retry(lambda: _act(ask(
                     '修訂指定 ACT。保留時間窗、接續與角色綁定。JSON：title, shots[{action,camera,cut}], ending, '
@@ -301,11 +339,14 @@ def _run(root, table, data, gpu_lock, outline_only):
                         changes = notebook.normalize(raw['continuity_changes'])
                         ending = _text(raw.get('ending'), 360)
                         updated.update(continuity_changes=changes, ending=ending)
+                        raw_revision_fields.add('ending')
                     return replacement
                 replacement = _retry(replace_shot)
                 replacement['cut'] = old['shots'][rev['shot']]['cut']
                 updated['shots'][rev['shot']] = replacement
             _record(updated, current_state, _next_state(old, 'changes'))
+            if rev['shot'] is None or 'ending' in raw_revision_fields:
+                _audit_handoff(updated, current_state, incoming, rev['instruction'])
             changed_state = _next_state(updated, 'end') != _next_state(old, 'end')
             if next_act and changed_state:
                 # Propagate only across the affected boundary; stop as soon as the old end-state is restored.
@@ -324,7 +365,8 @@ def _run(root, table, data, gpu_lock, outline_only):
                         act = _act(raw)
                         if len(act['shots']) != len(previous_act['shots']):
                             raise ValueError('場記重接不得更動鏡數。')
-                        return _record(act, next_context['incoming_continuity'], _next_state(previous_act, 'changes'))
+                        act = _record(act, next_context['incoming_continuity'], _next_state(previous_act, 'changes'))
+                        return _audit_handoff(act, next_context['incoming_continuity'], next_context['incoming'])
                     previous = plan['acts'][j] = _retry(repair_state)
                     if _next_state(previous, 'end') == _next_state(previous_act, 'end'):
                         break
@@ -376,14 +418,22 @@ def _run(root, table, data, gpu_lock, outline_only):
                        'incoming': plan['acts'][-1]['ending'] if plan['acts'] else '',
                        'incoming_continuity': current_state,
                        'final_act': i == len(plan['windows']) - 1}
-            plan['acts'].append(_retry(lambda: _record(_act(ask(
+            def write_one(repair_feedback):
+                raw = ask(
                 '只寫本段（建議 3–4 鏡）；有 author_current_act 時以它為准，只用本段指定動作與台詞。'
                 '大綱、上一段尾巴與 next_beat_do_not_perform 只用來銜接，不得重演或偷跑下一段動作和台詞。'
                 '跨鏡延續同一動作，中段保留未完動勢給下一段接續，不擅自加片尾定格。'
                 '嚴禁相鄰鏡頭重複句型或空泛對拳，具體寫出招式力學、服裝風塵反應與多變焦段運鏡。'
                 'incoming_continuity 是段首先決狀態；優先於大綱、共同設定與參考圖內舊服裝，除非有本段明確轉場或換裝。'
                 '回 JSON：title, shots[{action,camera,cut}], ending, continuity_changes（無則 {}）。'
-                '每個 cut 寫段內秒數與動作切點。' + notebook.NOTEBOOK_RULE, context)), current_state)))
+                '段尾未完成的操作也要交接到 continuity_changes，具體寫出物件在哪、誰拿著、已做到哪一步，'
+                '例如已夾住並沾墨但尚未蓋章；不得提前寫成已歸位。'
+                '每個 cut 寫段內秒數與動作切點。' + notebook.NOTEBOOK_RULE,
+                dict(context, repair_feedback=repair_feedback))
+                act = _record(_act(raw), current_state)
+                return _audit_handoff(act, current_state, context['incoming'],
+                                      context['author_current_act'] or context['beat'])
+            plan['acts'].append(_retry_handoff(write_one))
             _save(root, table, data)
         build_request(plan)
         data['state'] = 'ready'
