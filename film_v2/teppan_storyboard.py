@@ -8,7 +8,7 @@ import uuid
 
 from banana_mv.shooting_rules import MOTION_COVERAGE_ZH, TRADITIONAL_CHINESE
 from film_v2 import teppan_agent as agent
-from film_v2 import teppan_notebook as notebook
+from film_v2 import teppan_notebook as notebook, teppan_drama as drama
 
 LOCK = threading.RLock()
 RUNNING = set()
@@ -308,6 +308,7 @@ def _run(root, table, data, gpu_lock, outline_only):
     try:
         agent.ensure_bonsai_warm()
         plan = data['current']
+        dramaturgy = drama.enabled(plan)
         slot_images = agent.resolve_slot_images(plan['settings'].get('image_slots'))
         ask = (lambda sys_p, ctx: _ask(sys_p, ctx, slot_images)) if slot_images else _ask
         if plan.get('revision'):
@@ -321,12 +322,14 @@ def _run(root, table, data, gpu_lock, outline_only):
             context = {'instruction': rev['instruction'], 'act': old, 'shot_index_zero_based': rev['shot'],
                        'incoming_continuity': current_state,
                        'window': plan['windows'][index], 'incoming': incoming, 'next_act': next_act,
+                       **({'stage_anchor': plan.get('stage_anchor', '')} if dramaturgy else {}),
                        'outline': plan['outline'], 'shared': plan['settings']['kitchen_shared_setup']}
             raw_revision_fields = set()
             if rev['shot'] is None:
                 updated = _retry(lambda: _act(ask(
                     '修訂指定 ACT。保留時間窗、接續與角色綁定。JSON：title, shots[{action,camera,cut}], ending, '
-                    'continuity_changes（修訂後本段完整的物件變更表，不保留已取消的變更）。' + notebook.NOTEBOOK_RULE,
+                    'continuity_changes（修訂後本段完整的物件變更表，不保留已取消的變更）。' + notebook.NOTEBOOK_RULE
+                    + (drama.ACT if dramaturgy else ''),
                     context)))
             else:
                 updated = copy.deepcopy(old)
@@ -390,14 +393,17 @@ def _run(root, table, data, gpu_lock, outline_only):
                         '寫全片大綱與逐段事件。若 story 已包含具體分鏡與招式運鏡，完整吸收保留其精華與場景設定，勿退化成空泛摘要。'
                         '時間窗由程式固定。只回 JSON：outline（字串），beats（每個時間窗一個具體事件與視覺亮點字串），'
                         'continuity_start（第一段開場服裝道具表，無確定物件就回 {}，不要提前填段尾狀態）。'
-                        + notebook.NOTEBOOK_RULE,
+                        + notebook.NOTEBOOK_RULE + (drama.OUTLINE if dramaturgy else ''),
                         {'story': plan['story'], 'settings': plan['settings'], 'windows': plan['windows']})
                     beats = result['beats']
                     if not isinstance(beats, list) or len(beats) != len(plan['windows']):
                         raise ValueError('大綱的事件數量與時間窗不同。')
                     return (_text(result['outline'], 2000), [_text(beat, 400) for beat in beats],
-                            notebook.normalize(result.get('continuity_start', {})))
-                plan['outline'], plan['beats'], plan['continuity_start'] = _retry(outline)
+                            notebook.normalize(result.get('continuity_start', {})),
+                            drama.anchor(result.get('stage_anchor')) if dramaturgy else '')
+                plan['outline'], plan['beats'], plan['continuity_start'], stage_anchor = _retry(outline)
+                if stage_anchor:
+                    plan['stage_anchor'] = stage_anchor
             _save(root, table, data)
         if outline_only:
             data['state'] = 'outlined'
@@ -417,6 +423,7 @@ def _run(root, table, data, gpu_lock, outline_only):
                        'slots': plan['settings']['image_slots'],
                        'incoming': plan['acts'][-1]['ending'] if plan['acts'] else '',
                        'incoming_continuity': current_state,
+                       **({'stage_anchor': plan.get('stage_anchor', '')} if dramaturgy else {}),
                        'final_act': i == len(plan['windows']) - 1}
             def write_one(repair_feedback):
                 raw = ask(
@@ -428,7 +435,8 @@ def _run(root, table, data, gpu_lock, outline_only):
                 '回 JSON：title, shots[{action,camera,cut}], ending, continuity_changes（無則 {}）。'
                 '段尾未完成的操作也要交接到 continuity_changes，具體寫出物件在哪、誰拿著、已做到哪一步，'
                 '例如已夾住並沾墨但尚未蓋章；不得提前寫成已歸位。'
-                '每個 cut 寫段內秒數與動作切點。' + notebook.NOTEBOOK_RULE,
+                '每個 cut 寫段內秒數與動作切點。' + notebook.NOTEBOOK_RULE
+                + (drama.ACT if dramaturgy else ''),
                 dict(context, repair_feedback=repair_feedback))
                 act = _record(_act(raw), current_state)
                 return _audit_handoff(act, current_state, context['incoming'],
@@ -528,7 +536,8 @@ def begin(root, body, gpu_lock):
                 if type(prompt_test) is not bool:
                     raise ValueError('試寫模式須為勾選值。')
                 plan = {'story': raw_story.strip(), 'outline': '', 'acts': [], 'prompt_test': prompt_test,
-                        'settings': settings, 'windows': timeline(settings['max_seconds'], settings['segment_seconds'])}
+                        'settings': settings, 'drama_card': drama.VERSION,
+                        'windows': timeline(settings['max_seconds'], settings['segment_seconds'])}
             else:
                 raise ValueError('未知的分鏡操作。')
             plan['version'] = uuid.uuid4().hex
@@ -576,6 +585,9 @@ def build_request(plan):
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
                    teppan_h3_27b=True)
+    if drama.enabled(plan):
+        request['teppan_drama_card'] = drama.VERSION
+        request['teppan_stage_anchor'] = drama.anchor(plan.get('stage_anchor'))
     if any(act.get('continuity') for act in plan['acts']):
         request['storyboard_continuity'] = [act.get('continuity') for act in plan['acts']]
     request['storyboard_estimated_seconds'] = request.pop('composer_seconds', 'auto') == 'auto'

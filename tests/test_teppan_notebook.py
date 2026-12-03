@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from film_v2 import teppan_storyboard as board, teppan_notebook as notes
+from film_v2 import teppan_storyboard as board, teppan_notebook as notes, teppan_drama as drama
 
 
 class NotebookTest(unittest.TestCase):
@@ -50,7 +50,9 @@ class NotebookTest(unittest.TestCase):
             if sys.startswith('你是場記稽核員'):
                 return dict(opening_conflict='',continuity_changes=ctx['proposed_changes'])
             if 'beats（' in sys:
-                return dict(outline='dance',beats=['A','B','C'],continuity_start=initial)
+                self.assertIn(drama.OUTLINE, sys)
+                return dict(outline='dance',beats=['A','B','C'],continuity_start=initial,
+                            stage_anchor='Hisoka stands on the stage-left mark.')
             if sys.startswith('修訂指定 ACT'):
                 return act('Hisoka keeps it',{})
             if sys.startswith('只修訂與新場記衝突'):
@@ -58,6 +60,8 @@ class NotebookTest(unittest.TestCase):
                 self.assertEqual(ctx['incoming_continuity']['glove'],initial['glove'])
                 return act('Hisoka snaps with the glove',{})
             n=ctx['window']['start']
+            self.assertIn(drama.ACT,sys)
+            self.assertEqual(ctx['stage_anchor'],'Hisoka stands on the stage-left mark.')
             if n:
                 self.assertEqual(ctx['incoming_continuity']['coat'],coat)
             return (act('Coat moves',{'coat':coat}) if n==0 else
@@ -77,6 +81,13 @@ class NotebookTest(unittest.TestCase):
             v=a['current']['version']
             old=board.begin(root,dict(action='prepare',table='fixture',version=v),lock)
             self.assertEqual(old['state'],'ready')
+            req=board.build_request(old['current'])
+            self.assertEqual(req['teppan_drama_card'],drama.VERSION)
+            self.assertEqual(req['teppan_stage_anchor'],'Hisoka stands on the stage-left mark.')
+            self.assertNotIn(drama.OUTLINE,req['kitchen_menu'])
+            self.assertNotIn(drama.ACT,req['kitchen_menu'])
+            self.assertLess(len(drama.OUTLINE)+len(drama.ACT),360)
+            self.assertEqual(len(drama.anchor('A'*700)),drama.ANCHOR_MAX)
             self.assertEqual(old['current']['acts'][2]['continuity']['start']['glove'],moved)
             new=board.begin(root,dict(action='revise',table='fixture',version=v,act=1,shot=None,
                                      instruction='Glove never leaves Hisoka'),lock)

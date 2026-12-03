@@ -745,7 +745,11 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
     if fixed:task['fixed_reference_settings']=fixed
     continuity = None
     if req.get('teppan_h3_27b'):
-        from film_v2 import teppan_notebook
+        from film_v2 import teppan_notebook, teppan_drama
+        if req.get('teppan_drama_card') == teppan_drama.VERSION:
+            task['drama_execution'] = teppan_drama.NATIVE
+            if stage_anchor := teppan_drama.anchor(req.get('teppan_stage_anchor')):
+                task['stage_anchor'] = stage_anchor
         continuity = seg.get('physical_continuity') or teppan_notebook.payload(brief)
         if continuity:
             task['physical_continuity'] = continuity
