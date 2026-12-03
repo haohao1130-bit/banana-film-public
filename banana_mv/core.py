@@ -74,6 +74,7 @@ OUTPUT_SIZES = {'16:9': (1280,720), '9:16': (720,1280), '4:5': (720,900), '1:1':
 # Existing width requests identify the preset, so saved 720p projects remain compatible.
 OUTPUT_SIZE_PRESETS = {
     '720p': OUTPUT_SIZES,
+    '576p': {'16:9': (1024,576), '9:16': (576,1024), '4:5': (576,720), '1:1': (576,576)},
     '480p': {'16:9': (854,480), '9:16': (480,854), '4:5': (480,600), '1:1': (480,480)},
 }
 
@@ -86,7 +87,7 @@ def output_dimensions(aspect, width=None):
     for sizes in OUTPUT_SIZE_PRESETS.values():
         if width == sizes[aspect][0]:
             return sizes[aspect]
-    raise ValueError(f'不支援的橫向寬度；{aspect} 請選擇 720P 或 480P 預設尺寸。')
+    raise ValueError(f'不支援的橫向寬度；{aspect} 請選擇 480P、576P 或 720P 預設尺寸。')
 
 
 def dimensions(aspect, width=None):

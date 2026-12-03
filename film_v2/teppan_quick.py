@@ -94,7 +94,7 @@ def _clean_outline(raw):
         raise ValueError('大綱不完整')
     return '\n'.join(f'{label}：{part.strip()}' for label, part in zip(('開場', '轉折', '收尾'), parts)), obj.get('beats')
 
-def quick_reply(history, mode, request, *, shared='', summary='', draft='', seconds='auto', image_labels=''):
+def quick_reply(history, mode, request, *, shared='', summary='', draft='', seconds='auto', image_labels='', segment_profile=None):
     turns, context = _bounded_messages(history, shared, summary, draft)
     outline = mode == 'outline'
     system = _CHAT_RULES
@@ -135,6 +135,9 @@ def quick_reply(history, mode, request, *, shared='', summary='', draft='', seco
                     reply += f'\n建議片長：約 {low}～{high} 秒。'
                 except ValueError:
                     reply += '\n這版先看故事，片長還沒估準。'
+            if segment_profile:
+                resolution, cap = segment_profile
+                reply += f'\n按目前 {resolution}P，建議每段最多 {cap} 秒。'
         except (ValueError, TypeError):
             reply = '這次沒整理出完整大綱，原本的故事還在。再試一次就好。'
     else:

@@ -529,6 +529,11 @@ def begin(root, body, gpu_lock):
                 settings = dict(body['settings'])
                 settings.pop('prompt', None)
                 settings.pop('kitchen_menu', None)
+                if settings.get('width') is not None:
+                    from film_v2.teppan_specs import cap_for_width
+                    cap = cap_for_width(settings.get('aspect', '16:9'), settings['width'])
+                    if settings['segment_seconds'] > cap:
+                        raise ValueError(f'這個解析度每段最多 {cap} 秒。')
                 raw_story = body.get('story')
                 if not isinstance(raw_story, str) or not raw_story.strip() or len(raw_story) > 12000:
                     raise ValueError('分鏡欄位空白或過長。')

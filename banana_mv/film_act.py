@@ -392,7 +392,7 @@ def kitchen_delivery(menu):
             delivery['sampling_steps'] = int(steps[1])
         if aspect := re.search(r'\b(?:16:9|9:16|4:5|1:1)\b', settings):
             delivery['aspect'] = aspect[0]
-        if resolution := re.search(r'\b(480|720)p\b', settings, re.I):
+        if resolution := re.search(r'\b(480|576|720)p\b', settings, re.I):
             delivery['_resolution'] = int(resolution[1])
     return delivery
 

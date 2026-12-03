@@ -618,6 +618,7 @@ def kitchen_chat(body, progress=lambda phase: None):
         return quick_reply(current, mode, _json_request, shared=str(body.get('shared', '')),
                            summary=str(body.get('summary', '')), draft=str(body.get('draft', '')),
                            seconds=shot['seconds'] if shot else 'auto',
+                           segment_profile=(shot['resolution'], shot['segment_seconds']) if shot else None,
                            image_labels=str(body.get('slots_summary', '')))
     setup = json.dumps({
         **context,

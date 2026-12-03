@@ -555,6 +555,21 @@ function syncPills() {
     }
   }
 }
+const WIDE_WIDTHS = {480: 854, 576: 1024, 720: 1280};
+function renderWidth(aspect, resolution) {
+  return aspect === '16:9' ? WIDE_WIDTHS[resolution] : resolution;
+}
+function requestResolution(request) {
+  const width = Number(request.width);
+  if (request.aspect === '16:9') return Number(Object.keys(WIDE_WIDTHS).find(r => WIDE_WIDTHS[r] === width)) || 720;
+  return [480, 576, 720].includes(width) ? width : 720;
+}
+function recommendedCap(resolution = $('resolution').value) {
+  return Number(resolution) === 480 ? 15 : 10;
+}
+function estimateCap() {
+  return job?.request?.segment_seconds ?? recommendedCap();
+}
 function dishSeconds() {
   const value = $('seconds').value;
   return value === 'auto' ? 'auto' : Number(value);
@@ -562,7 +577,7 @@ function dishSeconds() {
 function profileText() {
   const request = job?.request;
   const aspect = request?.aspect ?? $('aspect').value;
-  const resolution = request ? (request.width > 854 || (request.aspect !== '16:9' && request.width > 480) ? '720' : '480')
+  const resolution = request ? requestResolution(request)
     : $('resolution').value;
   const steps = request?.sampling_steps ?? $('steps').value;
   const seconds = $('seconds').value === 'auto' ? '自動估片長' : $('seconds').value + '秒';
@@ -599,7 +614,7 @@ function describeEstimate(result, chosen) {
     const lead = {authored: '照拍攝稿', declared: '照菜單寫的全片長度', timecode: '照菜單時間碼'}[result.source] || '這道我看大概';
     return `老闆，${lead} ${result.seconds.toFixed(1)} 秒，切 ${result.clips} 段（${result.windows.map(w => w.toFixed(1)).join('／')} 秒），約 ${formatWait(result.render_seconds)}出菜。`;
   }
-  const windows = clipWindows(chosen);
+  const windows = clipWindows(chosen, estimateCap());
   return `老闆，這道照你選的 ${chosen} 秒，切 ${windows.length} 段（${windows.map(w => w.toFixed(1)).join('／')} 秒），約 ${formatWait(windows.length * 90)}出菜。我估這份菜單大概要 ${result.seconds.toFixed(0)} 秒。`;
 }
 let estimateTimer, estimateSerial = 0;
@@ -619,7 +634,7 @@ function scheduleEstimate() {
   estimateTimer = setTimeout(async () => {
     const serial = ++estimateSerial;
     try {
-      const result = await post('film/kitchen/estimate', {menu}, '蕉彌估價');
+      const result = await post('film/kitchen/estimate', {menu, segment_seconds: estimateCap()}, '蕉彌估價');
       if (serial !== estimateSerial || $('menu').value.trim() !== menu) return;
       $('estimate').textContent = describeEstimate(result, dishSeconds());
       $('estimate').hidden = false;
@@ -1475,6 +1490,7 @@ function render() {
   renderRestart();
   updateHistoryControls();
   $('profile').textContent = profileText();
+  $('resolution-cap').textContent = '蕉彌建議：每段最多 ' + recommendedCap(job ? requestResolution(job.request) : $('resolution').value) + ' 秒。';
   $('sheet-settings').classList.toggle('locked', Boolean(job));
   $('settings-locked').hidden = !job;
   const sharedEditable = Boolean(job) && canOrder() && !job.kitchen?.serving;
@@ -1512,7 +1528,7 @@ async function placeOrder(menu, seconds = dishSeconds(), studioTurn = null) {
   autoGrow();
   render();
   try {
-    const result = await post('film/kitchen/estimate', {menu}, '蕉彌估價');
+    const result = await post('film/kitchen/estimate', {menu, segment_seconds: estimateCap()}, '蕉彌估價');
     if (pendingOrder?.menu === menu) {
       pendingOrder.estimate = describeEstimate(result, pendingOrder.seconds);
       savePending();
@@ -1592,8 +1608,8 @@ async function firstRequest(menu, seconds) {
     project_name: $('name').value.trim(), prompt, image_slots: slots,
     kitchen_menu: menu, kitchen_shared_setup: shared,
     max_seconds: seconds, duration_preference: 'selector',
-    segment_seconds: 10, mode: $('mode').value === 'chain5' ? 'chain5' : 'chain', sound_mode: $('sound').value, aspect,
-    width: aspect === '16:9' ? (resolution === 480 ? 854 : 1280) : resolution,
+    segment_seconds: recommendedCap(resolution), mode: $('mode').value === 'chain5' ? 'chain5' : 'chain', sound_mode: $('sound').value, aspect,
+    width: renderWidth(aspect, resolution),
     sampling_steps: Number($('steps').value),
     auto_cast_frames: $('cast-frames').checked, cast_fitting: $('cast-fitting').checked,
     kitchen_attention: true, sparse_attention: false, motion_lora: false
@@ -1822,7 +1838,7 @@ function renderStoryboard() {
   const canCook = !nativeMode && canCookStoryboard(view);
   const simulation = view?.version === current?.version ? storyboard?.simulation : null;
   const archive = storyboardDraftArchive();
-  const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job, canCook, nativeMode,
+  const key = JSON.stringify([tableId, storyboard?.state, view, storyboardFocus, !job, canCook, nativeMode, $('resolution').value, $('seconds').value,
     simulation, storyboard?.test_error, archive, job?.segments?.map(seg => seg.prompt)]);
   if (key === storyboardKey) return;
   storyboardKey = key;
@@ -1851,8 +1867,10 @@ function renderStoryboard() {
     const selected = Number($('seconds').value);
     const total = el('input', {attrs: {type: 'number', min: '6', max: '300', 'aria-label': '全片秒數'}});
     total.value = String(current?.settings.max_seconds || selected || 30);
-    const cap = el('select', {attrs: {'aria-label': '每段上限'}}, [6, 10, 15].map(n => new Option(n + ' 秒', n)));
-    cap.value = String(current?.settings.segment_seconds || 15);
+    const suggested = recommendedCap();
+    const cap = el('select', {attrs: {'aria-label': '每段上限'}}, [6, 10, 15].filter(n => n <= suggested).map(n => new Option(n + ' 秒', n)));
+    cap.value = String(current && requestResolution(current.settings) === Number($('resolution').value)
+      ? Math.min(current.settings.segment_seconds || suggested, suggested) : suggested);
     pane.append(el('div', {className: 'actions'}, [para('全片秒數'), total, para('每段上限'), cap,
        btn('寫全片大綱', () => startStoryboard(Number(total.value), Number(cap.value)), true),
        btn('試寫不開拍', () => startTrial($('menu').value.trim() ||
@@ -1875,7 +1893,7 @@ function renderStoryboard() {
     return;
   }
   const spec = view.settings;
-  const resolution = spec.width > 854 || (spec.aspect !== '16:9' && spec.width > 480) ? 720 : 480;
+  const resolution = requestResolution(spec);
   const slots = spec.image_slots.flatMap((item, i) => item ? ['@圖片' + (i + 1)] : []);
   pane.append(para(`${spec.max_seconds} 秒 · 每段最多 ${spec.segment_seconds} 秒 · ${spec.aspect} · ${resolution}P · ${spec.sampling_steps}步 · ${view.version.slice(0, 6)}`, 'meta'));
   if (slots.length) pane.append(para(slots.join('、'), 'meta'));
@@ -2010,12 +2028,14 @@ async function handoffDraft(draft, seconds = dishSeconds(), auto = false) {
     }
     applyDraftSetup(draft);
   }
-  return startStoryboard(timing?.total ?? (seconds === 'auto' ? 30 : seconds), timing?.cap ?? 15, draft, null, auto);
+  return startStoryboard(timing?.total ?? (seconds === 'auto' ? 30 : seconds), timing?.cap ?? recommendedCap(), draft, null, auto);
 }
 async function startStoryboard(total, cap, line = '', spec = null, auto = false) {
   if (job || pending) return;
   if (nativeMode) return showFeedback('要寫分鏡，請先切回「蕉彌導演」。');
   if (!directorEnabled) return showFeedback('蕉彌 27B 尚未連線，內容已保留。');
+  const resolution = Number(spec?.resolution ?? $('resolution').value);
+  if (cap > recommendedCap(resolution)) return showFeedback(resolution + 'P 每段最多 ' + recommendedCap(resolution) + ' 秒；請調整分段。');
   let source = line || $('menu').value.trim() || pendingOrder?.menu || '';
   if (!source && !directorTurns.length) return showFeedback('先跟蕉彌說想拍什麼。');
   if (!tableId && !directorTurns.length) directorTurns.push({role: 'user', content: source});
@@ -2036,7 +2056,7 @@ async function startStoryboard(total, cap, line = '', spec = null, auto = false)
   settings.segment_seconds = cap;
   settings.composer_seconds = String(spec?.seconds ?? $('seconds').value);
   if (spec) Object.assign(settings, {aspect: spec.aspect,
-    width: spec.aspect === '16:9' ? (spec.resolution === 480 ? 854 : 1280) : spec.resolution,
+    width: renderWidth(spec.aspect, spec.resolution),
     sampling_steps: spec.sampling_steps, sound_mode: spec.sound_mode, mode: spec.mode});
   const head = directorSummary ? '【早期摘要與固定約束】\n' + directorSummary : '';
   const tail = source || '';
@@ -2071,11 +2091,11 @@ function storyboardSettingsChanged() {
   if (job || !storyboard?.current) return false;
   const settings = storyboard.current.settings;
   const width = Number($('resolution').value);
-  const renderWidth = $('aspect').value === '16:9' ? (width === 480 ? 854 : 1280) : width;
+  const selectedWidth = renderWidth($('aspect').value, width);
   const images = localSlots.map(item => item ? item.id || '尚未上傳' : null);
   const differs = (key, value) => settings[key] !== undefined && settings[key] !== value;
   return differs('kitchen_shared_setup', $('shared').value.trim()) || differs('aspect', $('aspect').value) ||
-    differs('width', renderWidth) || differs('sampling_steps', Number($('steps').value)) ||
+    differs('width', selectedWidth) || differs('sampling_steps', Number($('steps').value)) ||
     differs('mode', $('mode').value === 'chain5' ? 'chain5' : 'chain') || differs('sound_mode', $('sound').value) ||
     differs('composer_seconds', $('seconds').value) ||
     (settings.composer_seconds === undefined && dishSeconds() !== 'auto' && differs('max_seconds', dishSeconds())) ||
@@ -2220,17 +2240,18 @@ function commonSettingsUpdate(body) {
 
 function shootingSnapshot() {
   const req = job?.request;
-  const width = Number(req?.width ?? $('resolution').value);
+  const resolution = req ? requestResolution(req) : Number($('resolution').value);
+  const oldPlan = storyboard?.current?.settings;
   return {
-    resolution: width >= 720 && width !== 854 ? 720 : 480,
+    resolution,
     aspect: req?.aspect ?? $('aspect').value,
     sampling_steps: Number(req?.sampling_steps ?? $('steps').value),
     sound_mode: req?.sound_mode ?? $('sound').value,
     mode: req?.mode ?? $('mode').value,
     seconds: dishSeconds(),
     locked: Boolean(job),
-    ...(!job && storyboard?.current?.settings?.segment_seconds
-      ? {segment_seconds: Number(storyboard.current.settings.segment_seconds)} : {}),
+    ...(!job && oldPlan?.segment_seconds && requestResolution(oldPlan) === resolution
+      ? {segment_seconds: Math.min(Number(oldPlan.segment_seconds), recommendedCap(resolution))} : {}),
   };
 }
 function commitShooting(spec) {
@@ -2328,14 +2349,14 @@ function trialTiming(cue, selected = 'auto', resolution = 480) {
   const cap = prose.match(/(?:每段(?:最多)?\s*(6|10|15)\s*秒|(6|10|15)\s*秒(?:一段|\/段))/);
   const small = {一:1,二:2,兩:2,三:3,四:4,五:5};
   return {total: min ? Math.round((small[min[1]] ?? Number(min[1])) * 60) : total ? Number(total[1]) :
-    selected === 'auto' ? 30 : Number(selected), cap: cap ? Number(cap[1] || cap[2]) : resolution === 480 ? 15 : 10};
+    selected === 'auto' ? 30 : Number(selected), cap: cap ? Number(cap[1] || cap[2]) : recommendedCap(resolution)};
 }
 async function startTrial(cue, total, cap) {
   if (!cue) return showFeedback('先輸入粗 CUE，再按「試寫不開拍」。');
   if (job || pending || restoring || storyboard?.state === 'writing')
     return showFeedback('請在空桌或未開拍的分鏡開試寫。');
   const spec = shootingSnapshot();
-  if (Number(spec.resolution) === 720 && cap > 10) return showFeedback('720P 每段最多 10 秒。');
+  if (cap > recommendedCap(spec.resolution)) return showFeedback(spec.resolution + 'P 每段最多 ' + recommendedCap(spec.resolution) + ' 秒。');
   if (!Number.isInteger(total) || total < 6 || total > 300)
     return showFeedback('試寫全片請選 6–300 秒。');
   applyChatBindings(cue);
@@ -2388,7 +2409,7 @@ async function directorOrder(message) {
     return;
   }
   if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
-    return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), 15);
+    return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), recommendedCap());
   }
   const outlineOnly = wantsShortOutline(message) || (!job && !storyboard && editsShortOutline(message, directorTurns));
   const discussOnly = !outlineOnly && (wantsPlainChat(message) || discussingCue(message));

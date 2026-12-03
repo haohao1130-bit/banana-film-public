@@ -124,7 +124,7 @@ def native_h3_clips(menu, dish_seconds, cap=DEFAULT_CAP):
     return None
 
 
-def estimate_menu(menu, cap=DEFAULT_CAP):
+def estimate_menu(menu, cap=DEFAULT_CAP, *, strict_cap=False):
     """蕉彌估價：看菜單估秒數、段數、出餐時間。不呼叫 9B，不用 GPU。"""
     if not isinstance(menu, str) or not menu.strip():
         raise ValueError('請先寫菜單。')
@@ -141,7 +141,7 @@ def estimate_menu(menu, cap=DEFAULT_CAP):
         parsed = authored or numbered_kitchen_sections(menu)
         if parsed is not None:
             _, sections = parsed
-            limit = 15 if authored else cap
+            limit = 15 if authored and not strict_cap else cap
             windows = [seconds for seconds, _ in sections]
             for index, seconds in enumerate(windows, 1):
                 if not MIN_CLIP - 1e-6 <= seconds <= limit + 1e-6:

@@ -2,7 +2,7 @@
 import re
 
 ASPECTS = ('16:9', '9:16', '4:5', '1:1')
-RESOLUTIONS = (480, 720)
+RESOLUTIONS = (480, 576, 720)
 STEPS = (6, 8)
 CAPS = (6, 10, 15)
 SOUND = ('auto', 'ambient', 'dialogue')
@@ -26,7 +26,12 @@ def _total(value):
     return value
 
 def _max_cap(resolution):
-    return 10 if resolution == 720 else 15
+    return 15 if resolution == 480 else 10
+
+
+def cap_for_width(aspect, width):
+    from banana_mv.core import output_dimensions
+    return _max_cap(min(output_dimensions(aspect, width)))
 
 def _one(values, label):
     distinct = list(dict.fromkeys(values))
@@ -80,7 +85,7 @@ def shooting_settings(selected, text, *, discussion=False):
     step_pattern = r'^(?:(?:請|幫我)\s*)?(?:(?:採樣步數|步數|採樣|設定為|用|改成|改為|調成)\s*[:：=]?\s*)?(\d+)\s*步(?:數)?(?:\s*(?:採樣|就好|即可|來做|交稿))?[！!]*$'
     step_values = [part.strip() for part in re.split(r'[，、;；]', useful)]
     compact = re.match(
-        r'^(?:用|設|拍|改成)?[ \t]*(?:480|720)[pP][ \t]*(?:\d+(?:\.\d+)?[ \t]*秒[ \t]*)?(\d+)[ \t]*步(?:\b|$)',
+        r'^(?:用|設|拍|改成)?[ \t]*(?:480|576|720)[pP][ \t]*(?:\d+(?:\.\d+)?[ \t]*秒[ \t]*)?(\d+)[ \t]*步(?:\b|$)',
         useful)
     if compact:
         step_values.append(compact[1]+' 步')
@@ -105,7 +110,7 @@ def shooting_settings(selected, text, *, discussion=False):
         current['seconds'] = _total(int(total_candidate) if total_candidate.is_integer() else total_candidate)
     if cap_candidate is not None:
         current['segment_seconds'] = _int_field(int(cap_candidate) if cap_candidate.is_integer() else cap_candidate,CAPS,'每段上限')
-    elif 'segment_seconds' not in selected:
+    elif 'segment_seconds' not in selected or current['resolution'] != resolution:
         current['segment_seconds'] = _max_cap(current['resolution'])
     if current['segment_seconds'] > _max_cap(current['resolution']):
         raise ValueError(f"{current['resolution']}P 每段最多 {_max_cap(current['resolution'])} 秒；要改分段上限，還是改解析度？")

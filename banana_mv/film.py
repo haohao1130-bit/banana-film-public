@@ -990,7 +990,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         resolution = delivery.pop('_resolution', None)
         req.update(delivery)
         if resolution is not None:
-            req['width'] = (854 if resolution == 480 else 1280) if req.get('aspect') == '16:9' else resolution
+            req['width'] = {480: 854, 576: 1024, 720: 1280}[resolution] if req.get('aspect') == '16:9' else resolution
         if req.get('max_seconds') == 'auto':
             from banana_mv.teppan_timing import estimate_menu
             req['max_seconds'] = estimate_menu(menu)['seconds']
@@ -1010,6 +1010,13 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
     else:
         maximum=300 if preference=='prompt' else selected;duration_source='custom' if preference=='custom' else 'prompt_ceiling' if preference=='prompt' else 'selector'
     chunk=req.get('segment_seconds','auto')
+    if req.get('teppan_h3_27b') and req.get('width') is not None:
+        from film_v2.teppan_specs import cap_for_width
+        max_cap = cap_for_width(req.get('aspect', '16:9'), req['width'])
+        if chunk == 'auto':
+            chunk = max_cap
+        elif type(chunk) in (int, float) and chunk > max_cap:
+            raise ValueError(f'這個解析度每段最多 {max_cap} 秒。')
     dynamic=chunk=='auto'
     if dynamic:chunk=15
     if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not 6<=maximum<=300:
