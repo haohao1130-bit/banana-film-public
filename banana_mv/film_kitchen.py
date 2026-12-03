@@ -250,6 +250,23 @@ def commit_pending(job, indices):
             job['segments'][index]['selected_take'] = take
 
 
+def auto_adopt_first(job):
+    """First completed attempt becomes a reversible initial master; no retake enters here."""
+    kitchen = job.get('kitchen')
+    if not kitchen or not kitchen.get('auto_first_assembly') or job.get('current_master') or job.get('video'):
+        return False
+    dishes = kitchen.get('dishes') or []
+    if len(dishes) != 1 or 'selected' in dishes[0] or len(dishes[0].get('attempts', [])) != 1:
+        return False
+    indices = dishes[0]['attempts'][0]['clips']
+    if not indices or any(job['segments'][i].get('status') != 'done' for i in indices):
+        return False
+    dishes[0]['selected'] = 0
+    kitchen['serving'] = True
+    job['duration'] = sum(job['segments'][i]['frames'] for i in indices) / FPS
+    return True
+
+
 def _require_kitchen_idle(job):
     if job.get('prompt_test'):
         raise ValueError('製片模擬不可觸發任何正式製作動作。')

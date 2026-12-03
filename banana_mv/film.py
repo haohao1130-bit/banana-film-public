@@ -1200,7 +1200,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             if native_kitchen:
                 attempt['native_h3'] = True
             attempt['clips'] = list(range(len(job['segments'])))
-            job['kitchen'] = {'dishes': [{'attempts': [attempt]}]}
+            job['kitchen'] = {'dishes': [{'attempts': [attempt]}], 'auto_first_assembly': True}
         if prompt_test:
             job['prompt_test'] = True
             job['note'] = '模擬製片；H3 未提交，沒有影片或實際尾幀。'
@@ -1513,6 +1513,8 @@ def worker(job,cfg,originals,song=None,drive=None):
             app.write_state(job)
             if first:(Path(cfg['comfy_input_dir'])/first).unlink(missing_ok=True)
         if job['id'] in app.CANCEL:job['status']='cancelled';app.write_state(job);return
+        if kitchen and not serving:
+            serving = film_kitchen.auto_adopt_first(job)
         if kitchen and not serving:
             job['status'] = 'kitchen_ready'
             for key in ('error', 'error_stage', 'resuming'):

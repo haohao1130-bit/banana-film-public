@@ -268,13 +268,73 @@ def prepare_clip_prompt(job_id, index, storyboard, take_id='original'):
         app.GPU_LOCK.release()
 
 
-def retake(job_id,indices,instructions=None,prompts=None,bases=None,storyboards=None):
-    if not isinstance(indices,list) or not indices:raise ValueError('請勾選至少一顆需要回爐的丹藥。')
+def cascade_indices(job, index, revision):
+    """Scope to the selected movie, never unrelated attempts or already superseded rows."""
+    if not job.get('kitchen') or job.get('prompt_test') or job['request'].get('production') != 'film' or job['request'].get('mode') not in ('chain','chain5'):
+        raise ValueError('此操作只用在有接續畫面的鐵板燒短片。')
+    if revision is None or revision != job.get('selection_revision'):
+        raise ValueError('選版已變更，請重新查看目前的毛片。')
+    order = served_indices(job)
+    if type(index) is not int or index not in order or str(index) not in job.get('pending_takes', {}):
+        raise ValueError('請先選擇要當作起點的新版毛片。')
+    later = order[order.index(index)+1:]
+    if not later:
+        raise ValueError('這是最後一段，後面沒有片段需要重拍。')
+    if any(job['segments'][i].get('status') != 'done' for i in order):
+        raise ValueError('先等採用的所有片段拍完。')
+    return later
+
+
+def bridge_neighbors(job,index):
+    if not job.get('kitchen') or job.get('prompt_test') or job['request'].get('production') != 'film':
+        raise ValueError('FL2VA 補拍僅支援鐵板燒短片。')
+    order = served_indices(job)
+    if index not in order or not 0 < order.index(index) < len(order)-1:
+        raise ValueError('FL2VA 需要先採用帶有前、後兩段的完整版本。')
+    position = order.index(index)
+    bounds = (order[position-1], order[position+1])
+    for i in bounds:
+        if job['segments'][i].get('status') != 'done':
+            raise ValueError('FL2VA 的前後兩段都要有完成的毛片。')
+        take_source(job,i,job['segments'][i].get('selected_take','original'))
+    return bounds
+
+
+def build_bridge_workflow(graph, head, tail, prompt, width, height, rendered, delivered):
+    """Switch native AV generation from Ref2VA to local FL2VA on this take only."""
+    # FL2VA Picture tags identify the two boundary stills, not the original reference sheet.
+    text = re.sub(r'<Picture\s+\d+>', 'the established character in the keyframe images', prompt)
+    text = ('Continue between the supplied first and last keyframes. Match both composition and character identity. '
+            'The keyframes are anchors, not extra scenes. Use only the commissioned dialogue and no subtitles.\n\n' + text)
+    graph['bridge_head'] = {'class_type':'LoadImage','inputs':{'image':head}}
+    graph['bridge_tail'] = {'class_type':'LoadImage','inputs':{'image':tail}}
+    graph['7'] = {'class_type':'MiniMaxH3ImageToVideo','inputs':{
+        'clip':['2',0],'vae':['3',0],'prompt':text,'width':width,'height':height,'length':rendered,
+        'first_frame':['bridge_head',0],'last_frame':['bridge_tail',0]}}
+    if rendered != delivered:
+        # The official node anchors its last frame at the model grid endpoint. Also anchor
+        # the same still at delivered-1 so the trim never discards the only ending guide.
+        graph['bridge_delivery_tail'] = {'class_type':'MiniMaxH3AddGuide','inputs':{
+            'positive':['7',0],'latent':['7',1],'vae':['3',0],'image':['bridge_tail',0],'frame_idx':delivered-1}}
+        graph['9']['inputs']['conditioning'] = ['bridge_delivery_tail',0]
+    return graph
+
+
+def retake(job_id,indices,instructions=None,prompts=None,bases=None,storyboards=None,*,cascade=None,bridge=False):
+    if cascade is None and (not isinstance(indices,list) or not indices):
+        raise ValueError('請勾選至少一顆需要回爐的丹藥。')
     if not app.GPU_LOCK.acquire(blocking=False):raise ValueError('已有 MV 工作執行中，請先等它完成。')
     try:
         job=app.read_state(job_id);cfg=app.backend.project_config(job['request']);require_idle(job,cfg)
+        if cascade is not None:
+            start_index, revision = cascade
+            indices = cascade_indices(job,start_index,revision)
         for i in indices:segment(job,i)
-        indices=sorted(set(indices))
+        if cascade is None:
+            indices=sorted(set(indices))
+        if type(bridge) is not bool or (bridge and (len(indices) != 1 or cascade is not None)):
+            raise ValueError('FL2VA 一次只能鎖住一個中間片段。')
+        bridge_bounds = bridge_neighbors(job,indices[0]) if bridge else None
         is_manual=bool(job['request'].get('manual_h3'))
         native=job['request'].get('production')=='film'
         notes=corrections(indices,instructions,30000 if is_manual else 3000)
@@ -331,9 +391,15 @@ def retake(job_id,indices,instructions=None,prompts=None,bases=None,storyboards=
             if i in notes:take['correction']=notes[i]
             if i in direct:take['prompt_override']=direct[i]
             if i in source_stories:take['storyboard']=source_stories[i]
+            elif base_record := next((t for t in seg['takes'] if t['id'] == take['base_take']), None):
+                if base_record.get('storyboard'):take['storyboard']=base_record['storyboard']
+            if bridge_bounds is not None:
+                take['bridge_bounds'] = [{'index':n,'take':job['segments'][n].get('selected_take','original')} for n in bridge_bounds]
             seg['takes'].append(take);batch.append((i,take))
         job.update(status='retaking',resumed=time.time(),retake={'indices':indices,'status':'running','completed':0,
                    'takes':{str(i):t['id'] for i,t in batch}})
+        if cascade is not None:
+            job['retake'].update(operation='cascade', from_index=start_index)
         app.CANCEL.discard(job_id);app.write_state(job)
         threading.Thread(target=retake_worker,args=(job,cfg,song,drive,batch,old_status,originals),daemon=True).start()
         return describe(job)
@@ -433,7 +499,12 @@ def retake_worker(job,cfg,song,drive,batch,old_status,originals=None):
                 prefix = motion_prefix(job, seg)
                 model_frames = opening_render_frames(job, seg)
                 previous_index = previous_clip_index(seg)
-            single_tail = not cut and job['request']['mode'] == 'chain' and previous_index is not None
+            bridge_bounds = take.get('bridge_bounds')
+            if bridge_bounds:
+                from banana_mv.film_continuity import render_frames
+                prefix = 0
+                model_frames = render_frames(seg['frames'],prefix_frames=0)
+            single_tail = not bridge_bounds and not cut and job['request']['mode'] == 'chain' and previous_index is not None
             if prefix or single_tail:
                 previous = choices.get(previous_index, job.get('pending_takes', {}).get(str(previous_index), 'current'))
                 source = take_source(job, previous_index, previous)
@@ -466,6 +537,9 @@ def retake_worker(job,cfg,song,drive,batch,old_status,originals=None):
                 take['status']='rewriting';app.write_state(job)
                 take['base_prompt_sha256']=hashlib.sha256(prompt.encode()).hexdigest()
                 prompt=repair_prompt(cfg,job,seg,prompt,take['correction'],seg_originals,frame if first else None,dest,prefix=f'{i:02d}_v{take["version"]}_')
+            if bridge_bounds:
+                # A Ref2VA base may have a prepended CHAIN5 note; FL2VA uses exact image endpoints instead.
+                prompt = re.sub(r' CHAIN5_VISUAL_ONLY_LEAD_IN: For the first 0\.35 seconds,.*?mouth motion begin\.\n?', '', prompt, count=1)
             if native and prefix:
                 from banana_mv.film_manual import protect_chain5_opening
                 prompt=protect_chain5_opening(prompt)
@@ -482,6 +556,19 @@ def retake_worker(job,cfg,song,drive,batch,old_status,originals=None):
                 images, graph_prompt = kitchen_workflow_refs(job, seg, prompt, first, cfg)
             graph=app.build_workflow(images,None if native else name,*job['size'],model_frames,graph_prompt,take['seed'],first,
                                      **app.graph_options(job['request'],seg['seconds'],seg))
+            if bridge_bounds:
+                from banana_mv.core import command
+                anchors = []
+                for side, boundary in enumerate(bridge_bounds):
+                    source = take_source(job,boundary['index'],boundary['take'])
+                    still = work/f'{i:02d}_bridge_{take["id"]}_{side}.png'
+                    if side == 0:
+                        app.last_frame(source,still)
+                    else:
+                        command(['ffmpeg','-y','-v','error','-i',source,'-frames:v','1','-update','1',still])
+                    data = still.read_bytes()
+                    anchors.append(app.backend.upload_comfy_image(cfg,still.name,data,'image/png'))
+                build_bridge_workflow(graph,*anchors,prompt,*job['size'],model_frames,seg['frames'])
             if context_names:add_motion_guide(graph,context_names,seg['frames'])
             graph['16']['inputs']['filename_prefix']=f'BananaMV/{job["id"]}/{i:02d}_v{take["version"]}'
             app.preflight(cfg,graph);(output('workflow.json')).write_text(json.dumps(graph,ensure_ascii=False,indent=2))
@@ -497,7 +584,11 @@ def retake_worker(job,cfg,song,drive,batch,old_status,originals=None):
             if not app.valid_part(output('part.mp4'),seg,job['size']):raise ValueError('回爐毛片影格或尺寸不符。')
             take['status']='ready';choices[i]=take['id'];job['retake']['completed']=len(choices);app.write_state(job)
         if job['id'] in app.CANCEL:raise RuntimeError('已停止回爐；完成的新版本已保留，尚未替換原版。')
-        # Candidates remain separate from adopted parts and the current master.
+        # Cascade candidates are selected for review only after every successor finished.
+        # Do not replace the adopted videos or assemble the master here.
+        if job['retake'].get('operation') == 'cascade':
+            job.setdefault('pending_takes', {}).update({str(i):t for i,t in choices.items()})
+            job['selection_revision'] = uuid.uuid4().hex
         job['status']=old_status
         job['retake']['status']='done'
     except Exception as e:

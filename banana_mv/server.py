@@ -1016,6 +1016,13 @@ class Handler(WebHandler):
                 if not same_origin_control(self.headers, 'teppan-editor'):
                     return self.send_json({'error':'請從鐵板燒頁面操作。'},403)
                 return self.send_json(restore_kitchen_project(self.body_json()['trash_token']))
+            if path=='/api/film/kitchen/cascade-retake':
+                from banana_mv.room_switch import same_origin_control
+                if not same_origin_control(self.headers,'teppan-editor'):
+                    return self.send_json({'error':'請從鐵板燒頁面操作。'},403)
+                from banana_mv.takes import retake
+                body=self.body_json()
+                return self.send_json(retake(body['id'], None, cascade=(body.get('index'),body.get('revision'))))
             if path=='/api/mv/retake-prompt':
                 from banana_mv.room_switch import same_origin_control
                 if not same_origin_control(self.headers, 'teppan-editor'):
@@ -1026,7 +1033,7 @@ class Handler(WebHandler):
             if path=='/api/mv/retake':
                 from banana_mv.takes import retake
                 body=self.body_json()
-                return self.send_json(retake(body['id'],body.get('indices'),body.get('instructions'),body.get('prompts'),body.get('bases'),body.get('storyboards')))
+                return self.send_json(retake(body['id'],body.get('indices'),body.get('instructions'),body.get('prompts'),body.get('bases'),body.get('storyboards'),bridge=body.get('bridge',False)))
             if path=='/api/mv/condense':
                 from banana_mv.takes import condense
                 body=self.body_json()

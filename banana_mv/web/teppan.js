@@ -246,7 +246,7 @@ async function api(path, options, stage = '連線到一鍵短片') {
 }
 function post(action, data, stage = '送出操作') {
   const headers = {'Content-Type': 'application/json'};
-  if (['film/kitchen/trash', 'film/kitchen/restore-trash', 'mv/retake-prompt'].includes(action))
+  if (['film/kitchen/trash', 'film/kitchen/restore-trash', 'film/kitchen/cascade-retake', 'mv/retake-prompt'].includes(action))
     headers['X-Banana-Control'] = 'teppan-editor';
   return api('api/' + action, {method: 'POST', headers, body: JSON.stringify(data)}, stage);
 }
@@ -709,10 +709,19 @@ function clipEditor(clip, i, clips, allowContinue = false) {
   board.disabled = draft.busy;
   const status = el('p', {className: 'meta', attrs: {role: 'status'}});
   const preview = el('details', {}, [el('summary', {text: '查看這次配好的 H3 提示詞'}), el('pre', {text: draft.prompt})]);
+  const order = job.kitchen?.dishes.flatMap(d => d.selected === undefined ? [] : d.attempts[d.selected].clips) ?? [];
+  const positionInMaster = order.indexOf(index);
+  const bridgeOption = el('input', {attrs: {type: 'checkbox', 'aria-label': 'FL2VA 鎖前後幀'}});
+  bridgeOption.checked = Boolean(draft.bridge);
+  bridgeOption.onchange = () => { draft.bridge = bridgeOption.checked; };
+  const bridgeAvailable = positionInMaster > 0 && positionInMaster < order.length - 1;
+  const bridgeRow = bridgeAvailable ? el('label', {className: 'clip-bridge'}, [
+    bridgeOption, ' FL2VA 鎖前後幀（上一段尾＋下一段首）'
+  ]) : null;
   const submit = btn('補拍第 ' + (i + 1) + ' 段', () => {
     if (!draft.prompt || draft.busy || pending) return;
     act('mv/retake', {indices: [index], bases: {[index]: base}, prompts: {[index]: draft.prompt},
-      storyboards: {[index]: draft.text.trim()}});
+      storyboards: {[index]: draft.text.trim()}, ...(bridgeAvailable && draft.bridge ? {bridge: true} : {})});
   }, true);
   const prepare = btn(draft.busy ? '蕉彌重配中…' : '請蕉彌重配提示詞', async () => {
     if (!board.value.trim() || pending || restoring || draft.busy || !idle.has(job.status)) return;
@@ -772,7 +781,7 @@ function clipEditor(clip, i, clips, allowContinue = false) {
     el('summary', {text: '進階：直接改 H3 提示詞'}), prompt, note, advancedActions
   ]);
   const box = el('div', {className: 'clip-editor'}, [
-    el('label', {text: '這一段的中文分鏡'}), actions, board, preview, advanced
+    el('label', {text: '這一段的中文分鏡'}), actions, board, bridgeRow, preview, advanced
   ]);
   const position = clips.indexOf(clip);
   if (allowContinue && position < clips.length - 1 && job.status !== 'done') {
@@ -851,8 +860,22 @@ function renderFootageFooter() {
     : !selected ? btn('採用片段', () => perform('adopt', {attempt: readyAttempt}), true)
     : btn('合成整部片', () => perform('serve', {upscale: false}), true);
   action.disabled = pending || !idle.has(job.status) || job.clip_upscale?.status === 'running';
-  foot.replaceChildren(action, para(rebuild ? swapped + ' 段待更新，只合成，不重拍。'
-    : selected ? '只合成，不重拍。' : '採用後再合成，不會重拍。', 'meta'));
+  const order = job.kitchen?.dishes.flatMap(d => d.selected === undefined ? [] : d.attempts[d.selected].clips) ?? [];
+  const source = rebuild && ['chain', 'chain5'].includes(job.request?.mode)
+    ? order.findIndex(i => Object.hasOwn(job.pending_takes ?? {}, String(i))) : -1;
+  const remaining = source >= 0 ? order.length - source - 1 : 0;
+  if (rebuild && remaining > 0 && job.retake?.operation !== 'cascade') {
+    action.textContent = '直接合成新版';
+    const cascade = btn('接新版尾幀，重拍後面 ' + remaining + ' 段', () => {
+      if (!window.confirm('從你選的新版接著拍後面 ' + remaining + ' 段？舊成片會保留。')) return;
+      return act('film/kitchen/cascade-retake', {index: order[source], revision: job.selection_revision});
+    });
+    cascade.disabled = action.disabled;
+    foot.replaceChildren(action, cascade, para('直接合成最省時間，但不會重算接縫。', 'meta'));
+  } else {
+    foot.replaceChildren(action, para(rebuild ? swapped + ' 段待更新，只合成，不重拍。'
+      : selected ? '只合成，不重拍。' : '採用後再合成，不會重拍。', 'meta'));
+  }
 }
 function castLogBubbles(d) {
   return (job.kitchen?.cast_log ?? []).filter(entry => entry.dish === d).flatMap(entry => {
@@ -1114,6 +1137,8 @@ function latestProductionReply() {
   }
   if (retake?.status === 'done' && retake.operation !== 'condense') {
     const ids = retake.indices ?? [];
+    if (retake.operation === 'cascade') return bubble('bot', [para('後面 ' + ids.length + ' 段已接新版重拍，可先看毛片再合成。舊成片沒換掉。'),
+      btn('查看新版毛片', () => showFootage(true))], 'production-reply');
     const index = ids.length === 1 ? ids[0] : null;
     const version = job.segments?.[index]?.takes?.find(t => t.id === retake.takes?.[String(index)]);
     if (Number.isInteger(index) && version?.status === 'ready') {
@@ -1400,7 +1425,8 @@ function render() {
   renderPresets();
   renderChat();
   renderStoryboard();
-  renderTray();
+  renderReviewBadges();
+  renderDirectorMeter();
 }
 
 /* ---------- 動作 ---------- */
@@ -1676,11 +1702,53 @@ function storyboardPost(endpoint, data, title) {
     body: JSON.stringify(data)
   }, title);
 }
+const reviewSeenKey = 'banana_teppan_review_seen_v1';
+let reviewSeen = {};
+try { reviewSeen = JSON.parse(localStorage.getItem(reviewSeenKey) || '{}') ?? {}; } catch { /* clean device */ }
+function reviewFingerprint(value) {
+  let hash = 2166136261;
+  for (const c of JSON.stringify(value)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
+  return (hash >>> 0).toString(36);
+}
+function reviewReceipt(kind) {
+  if (kind === 'footage') {
+    const clips = (job?.segments ?? []).filter(previewable).map(seg => [
+      seg.index, seg.preview, (seg.takes ?? []).filter(t => t.status === 'ready').map(t => t.id)
+    ]);
+    if (!job || (!clips.length && !job.video)) return null;
+    return ['footage:' + job.id, reviewFingerprint([clips, job.current_master, job.video])];
+  }
+  const plan = storyboard?.current;
+  const archive = storyboardDraftArchive();
+  if (!plan?.outline && !archive.length) return null;
+  const scope = tableId || job?.id;
+  return scope ? ['storyboard:' + scope,
+    reviewFingerprint([plan?.version, plan?.acts?.length, Boolean(plan?.outline), archive])] : null;
+}
+function renderReviewBadges(mark = '') {
+  for (const kind of ['footage', 'storyboard']) {
+    const button = $('open-' + kind);
+    const receipt = reviewReceipt(kind);
+    if (receipt && mark === kind) {
+      const [scope, value] = receipt;
+      delete reviewSeen[scope];
+      reviewSeen[scope] = value;
+      try {
+        reviewSeen = Object.fromEntries(Object.entries(reviewSeen).slice(-160));
+        localStorage.setItem(reviewSeenKey, JSON.stringify(reviewSeen));
+      } catch { /* continue to clear it for this open page */ }
+    }
+    const unread = Boolean(receipt && reviewSeen[receipt[0]] !== receipt[1]);
+    button.dataset.unread = String(unread);
+    if (unread) button.setAttribute('aria-label', (kind === 'footage' ? '毛片' : '分鏡') + '，有新內容');
+    else button.removeAttribute('aria-label');
+  }
+}
 function showStoryboard(open) {
   if (open) showFootage(false);
   $('storyboard').hidden = !open;
   $('open-storyboard').setAttribute('aria-expanded', String(open));
-  if (open) renderStoryboard();
+  if (open) { renderStoryboard(); renderReviewBadges('storyboard'); }
 }
 function renderStoryboard() {
   const button = $('open-storyboard');
@@ -1998,6 +2066,7 @@ function showFootage(open) {
   if (open) showStoryboard(false);
   $('footage').hidden = !open;
   $('open-footage').setAttribute('aria-expanded', String(open));
+  if (open) renderReviewBadges('footage');
   if (!open) $('footage-content').querySelectorAll('video').forEach(video => video.pause());
 }
 $('open-footage').onclick = () => showFootage($('footage').hidden);

@@ -59,3 +59,43 @@ class TeppanClipAndTrashTests(TestCase):
                 self.assertEqual((folder/"final.mp4").read_bytes(),b"master")
                 self.assertTrue(main.is_file() and hd.is_file() and unrelated.is_file())
 
+
+
+    def test_auto_initial_assembly_scope(self):
+        from banana_mv.film_kitchen import auto_adopt_first
+        job={"kitchen":{"auto_first_assembly":True,"dishes":[{"attempts":[{"clips":[0,1]}]}]},
+             "segments":[{"frames":240,"status":"done"},{"frames":238,"status":"waiting"}]}
+        self.assertFalse(auto_adopt_first(job))
+        job["segments"][1]["status"]="done"
+        self.assertTrue(auto_adopt_first(job))
+        self.assertEqual(job["kitchen"]["dishes"][0]["selected"],0)
+        self.assertEqual(job["duration"],478/24)
+        self.assertFalse(auto_adopt_first(job))
+
+    def test_native_bridge_pins_two_neighbors_and_delivered_tail(self):
+        job={"kitchen":{"dishes":[{"selected":0,"attempts":[{"clips":[0,2,4]},{"clips":[1,3]}]}]},
+             "request":{"production":"film","mode":"chain5"},
+             "segments":[{"status":"done","selected_take":f"saved-{i}"} for i in range(5)]}
+        with patch.object(takes,"take_source") as source:
+            self.assertEqual(takes.bridge_neighbors(job,2),(0,4))
+            self.assertEqual([call.args[1:] for call in source.call_args_list],[(0,"saved-0"),(4,"saved-4")])
+            with self.assertRaises(ValueError):takes.bridge_neighbors(job,0)
+        graph={"9":{"inputs":{"conditioning":["7",0]}}}
+        takes.build_bridge_workflow(graph,"previous-tail.png","following-head.png",
+                                    "Match <Picture 1>.\n<d>好</d>",864,480,243,238)
+        self.assertEqual(graph["7"]["class_type"],"MiniMaxH3ImageToVideo")
+        self.assertEqual(graph["7"]["inputs"]["first_frame"],["bridge_head",0])
+        self.assertEqual(graph["7"]["inputs"]["last_frame"],["bridge_tail",0])
+        self.assertEqual(graph["bridge_tail"]["inputs"]["image"],"following-head.png")
+        self.assertEqual(graph["bridge_delivery_tail"]["inputs"]["frame_idx"],237)
+        self.assertIn("<d>好</d>",graph["7"]["inputs"]["prompt"])
+
+    def test_cascade_scope_excludes_unadopted_and_does_not_replace_master(self):
+        job={"kitchen":{"dishes":[{"selected":0,"attempts":[{"clips":[0,2,4]},{"clips":[1,3]}]}]},
+             "request":{"production":"film","mode":"chain5"},
+             "segments":[{"status":"done"} for _ in range(5)],
+             "selection_revision":"rev","pending_takes":{"0":"new"},"video":"existing"}
+        self.assertEqual(takes.cascade_indices(job,0,"rev"),[2,4])
+        with self.assertRaises(ValueError):takes.cascade_indices(job,0,"stale")
+        self.assertEqual(job["video"],"existing")
+
