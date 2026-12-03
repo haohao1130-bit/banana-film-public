@@ -645,7 +645,10 @@ def build_request(plan):
         lines = [f"【{clock(window['start'])} - {clock(window['end'])}】 — {act['title']}"]
         for number, shot in enumerate(act['shots'], 1):
             action = ' '.join(shot['action'].splitlines())
-            lines.append(f"鏡頭 {number}｜動作：{action}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
+            if act.get('script_only'):
+                lines.extend(('當段劇情（原稿未指定鏡頭或切點，依動作與台詞安排分鏡）：', shot['action']))
+            else:
+                lines.append(f"鏡頭 {number}｜動作：{action}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
             for spoken in shot.get('spoken', []):
                 lines.append(f"指定對白：{spoken['role']}：「{spoken['line']}」")
         if hints and plan['settings'].get('sound_mode') != 'ambient':

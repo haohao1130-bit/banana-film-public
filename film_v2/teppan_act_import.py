@@ -14,10 +14,12 @@ PART = re.compile(rf'^[ \t]*(?:#{{1,6}}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|�
 # Alternate GPT layout: 【ACT01｜title】, followed by a standalone
 # clock row (or the clock after the closing bracket on the same line).
 TITLED_ACT = re.compile(
-    rf'^[ \t]*(?:#{{1,6}}[ \t]+)?【[ \t]*ACT[ \t]*(\d+)[ \t]*[｜|:：][ \t]*([^\r\n】]+)】'
-    rf'[ \t]*(?:\r?\n[ \t]*)?({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{CLOCK}[ \t]*(?:s|秒)?)[ \t]*$',
+    rf'^[ \t]*(?:#{{1,6}}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*(\d+)[ \t]*[｜|:：][ \t]*([^\r\n】]+)'
+    rf'(?:】[ \t]*(?:\r?\n[ \t]*)?|[ \t]*\r?\n[ \t]*)'
+    rf'({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{CLOCK}[ \t]*(?:s|秒)?)[ \t]*\r?$',
     re.I | re.M,
 )
+BARE_SHOT = re.compile(rf'^[ \t]*(?:【[ \t]*)?({CLOCK}[ \t]*(?:s|秒)?[ \t]*{DASH}[ \t]*{END}[ \t]*(?:s|秒)?)[ \t]*】?[ \t]*\r?$', re.I | re.M)
 SCRIPT_TAIL = re.compile(r'^[ \t]*【(?:全片\s*(?:AI\s*)?(?:影片)?生成(?:限制|規則)|本集核心精神)】[ \t]*$', re.I | re.M)
 DIVIDER = re.compile(r'^[ \t]*(?:[━─═—-]{3,}|\*{3,})[ \t]*$', re.M)
 CHAPTER = re.compile(r'^[ \t]*(?:#{1,6}[ \t]+)?第[一二三四五六七八九十百\d]+幕[^\r\n]*$', re.M)
@@ -99,24 +101,31 @@ def parse(story, cap, previous=(), default_length=None):
         if chinese:
             body = _part_body(body)
         headings = list(SHOT.finditer(body))
-        if (not headings and not (chinese and body)) or len(headings) > 12:
-            raise ValueError(f'ACT{no:02d} 請提供 1–12 個逐鏡 SHOT 標題。')
+        numbered = bool(headings)
+        if not numbered:
+            headings = list(BARE_SHOT.finditer(body))
+        if not body or len(headings) > 12:
+            raise ValueError(f'ACT{no:02d} 缺少劇情，或超過 12 個鏡頭。')
         payloads = [body[h.end():headings[i + 1].start() if i+1 < len(headings) else len(body)].strip()
                     for i, h in enumerate(headings)]
-        if any(not part for part in payloads) or [int(h[1]) for h in headings] != list(range(1, len(headings)+1)):
+        if any(not part for part in payloads) or (numbered and [int(h[1]) for h in headings] != list(range(1, len(headings)+1))):
             raise ValueError(f'ACT{no:02d} 的 SHOT 缺內容或編號未連續。')
         if headings:
             intro = body[:headings[0].start()].strip()
             if intro:
                 payloads[0] = intro + '\n\n' + payloads[0]
-        elif chinese:
+        else:
             payloads = [body]
-        ranges = [_range(h[2]) if h[2] else None for h in headings] or [None]
+        time_group = 2 if numbered else 1
+        ranges = [_range(h[time_group]) if h[time_group] else None for h in headings] or [None]
         known = [r for r in ranges if r]
         first = known[0][0] if known else 0
         offset = cursor if cursor and first == cursor else 0
         valid_ends = [end-offset for _,end in known if end is not None]
         label = row[3] if row.re is TITLED_ACT else row[2]
+        title = row[2] if row.re is TITLED_ACT else row[3] if chinese else None
+        if label and row.re is ACT and not RANGE.fullmatch(label) and not re.match(r'\d', label.strip()):
+            title, label = label, None
         act_range = _range(label) if label else (cursor, None)
         a, b = act_range
         if a != cursor and (chinese or a != 0):
@@ -149,7 +158,7 @@ def parse(story, cap, previous=(), default_length=None):
         ending_hint = re.search(r'^[ \t]*(?:段尾接續|銜接)[：:]\s*([^\r\n]+(?:\r?\n[^\r\n]+)*)', payloads[-1], re.M)
         ending = (' '.join(ending_hint[1].split()) if ending_hint else
                   next((line.strip() for line in reversed(payloads[-1].splitlines()) if line.strip()), ''))
-        title = row[2] if row.re is TITLED_ACT else row[3] if chinese else None
-        acts.append({'title':title.strip() if title else f'原稿 ACT{no:02d}', 'shots':shots, 'ending':ending[:360]})
+        acts.append({'title':title.strip() if title else f'原稿 ACT{no:02d}', 'shots':shots, 'ending':ending[:360],
+                     **({'script_only': True} if not headings else {})})
         cursor = end
     return windows, acts

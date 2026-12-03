@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>蕉彌鐵板燒｜蕉宗一鍵短片</title>
-  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v19">
-  <script defer src="teppan.js?v=teppan-settings-v19"></script>
+  <link rel="stylesheet" href="teppan.css?v=teppan-settings-v21">
+  <script defer src="teppan.js?v=teppan-settings-v21"></script>
 </head>
 <body>
   <div class="app">
@@ -126,6 +126,7 @@
           <button id="open-final-film" type="button" class="chip" aria-controls="final-film" aria-expanded="false" hidden>上菜合成</button>
           <button id="open-storyboard" type="button" class="chip" aria-expanded="false" aria-controls="storyboard" hidden>分鏡</button>
           <button id="open-settings" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-settings">拍攝設定</button>
+          <button id="copy-ai-guide-top" type="button" class="chip" title="複製共同設定與逐鏡稿教學">一鍵複製給 AI</button>
           <details class="studio-tools"><summary class="chip" aria-label="更多工具">⋯</summary><div class="studio-menu">
           <button id="open-guide" type="button" class="chip" aria-haspopup="dialog" aria-controls="sheet-guide">📖 點單規則</button>
           <button id="new-project" type="button" class="chip" hidden>新開一桌</button>
@@ -287,7 +288,7 @@
       <button id="copy-ai-guide" type="button" class="btn primary">🤖 一鍵複製給 AI</button>
       <span id="copy-ai-status" class="muted" role="status"></span>
     </div>
-    <p class="muted">複製後貼給 ChatGPT、Claude 等 AI，再說你想拍什麼，它就會照下面的格式幫你寫好「共同設定」和「菜單」。</p>
+    <p class="muted">複製後貼給 ChatGPT、Claude 等 AI，再說你想拍什麼，它就會分開交「共同設定」和「逐鏡稿」，各自複製回鐵板燒。</p>
     <textarea id="ai-guide-fallback" rows="6" readonly hidden aria-label="無法自動複製時，請手動複製這段"></textarea>
 
     <h3>1. 開桌：放圖＋共同設定</h3>
@@ -298,28 +299,19 @@
       <li>沒有圖的新角色：<code>S6＝白髮老人靈魂</code>，<b>下一行緊接著</b>寫外觀和聲音（最多 5 行、中間不空行），角色之間空一行。</li>
     </ol>
 
-    <h3>2. 點菜：一次 2～3 個 ACT 最好改</h3>
-    <pre class="guide-example">ACT 01｜00:00–00:10｜食堂亮起燈火
-入鏡：S1
-不入鏡：所有其他角色
-背景：無人物
-
-00:00–00:04
-低機位廣角，S1 推開木門走進店裡。
-
-00:04–00:10
-切至 S1 胸口以上近景，S1 看著畫面右側的客人微笑。
-S1(溫柔地說):「歡迎光臨。」
-說話時 S1 視線看著客人，不看鏡頭。
-
-音效：木門聲、腳步聲。
-BGM：溫柔鋼琴。</pre>
+    <h3>2. 匯入逐鏡稿</h3>
+    <pre class="guide-example">ACT01｜00:00–00:10
+出場：S1、S2。場景：雪夜木屋。
+【SHOT 01｜00:00–00:04】
+側面中景。S1 推門，門縫剛透出暖光就切。
+【SHOT 02｜00:04–00:10】
+從屋內接同一次推門。S2 抬眼看見客人，伸手示意他進來。
+S2：「快進來。」</pre>
     <ul>
-      <li>ACT 從 01 開始連號，時間從 00:00 接續、不重疊；每個 ACT 6～10 秒。</li>
-      <li>每段寫清楚「入鏡／不入鏡／背景」，沒入鏡的角色就不會出現。整段沒人時寫「不入鏡：所有角色」。</li>
-      <li>台詞固定寫 <code>S1(語氣):「台詞」</code>；只有說話的人才寫括號語氣。沒台詞的段不要寫 <code>(S1)</code> 這種括號標記。</li>
-      <li>寫清楚視線：看誰、看哪裡、「不看鏡頭」；聽的人寫「嘴巴閉合不說話」。</li>
-      <li>動作做到一半就切鏡（例如「在蹲下的動作尚未完成時切鏡」），會有電影剪接感。</li>
+      <li>ACT 用全片累計時間；SHOT 每段從 00:00 重算。5／10／15 秒指每段，不是全片，720P 不選 15 秒。</li>
+      <li>固定角色、聲線和反覆出現的場景放「共同設定」。只出現一次的場景、道具與具體演出寫在當段。</li>
+      <li>剪在動作中也可以，下一鏡接住同一動勢。只有開口的人才標台詞；沒開口的人自然反應。</li>
+      <li>共同設定貼入設定框；逐鏡稿貼輸入框送出，由 27B 備稿，不會直接開拍。</li>
     </ul>
 
     <h3>3. 試菜、沒熟重炒</h3>

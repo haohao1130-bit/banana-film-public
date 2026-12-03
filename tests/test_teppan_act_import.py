@@ -97,6 +97,22 @@ class ActImportTest(unittest.TestCase):
             self.assertNotIn('job_id', current)
             self.assertTrue(prep.call_args.kwargs['preview'])
 
+    def test_bare_timecodes_and_prose_only_acts(self):
+        source = ('ACT01｜下雨\n00:00－00:10\n出場：S1\n'
+                  '00:00－00:03.5\n雨打在玻璃窗。\n'
+                  '00:03.5－00:10\nS1：「等雨停。」\n'
+                  'ACT02｜00:10–00:20\nS1把傘遞給鄰居，自己留在屋簷下。')
+        w, acts = parse(source, 15)
+        self.assertEqual(w, board.timeline(20, 10))
+        self.assertEqual(acts[0]['shots'][1]['cut'], '00:03.5–00:10（段內）')
+        self.assertEqual(acts[0]['shots'][1]['spoken'], [{'role':'S1','line':'等雨停。'}])
+        self.assertTrue(acts[1]['script_only'])
+        req = board.build_request(dict(story=source, windows=w, acts=acts, version='a'*32,
+                         imported_script=True, settings=dict(kitchen_shared_setup='', sound_mode='auto')))
+        last = req['kitchen_menu'].split('【0:10 - 0:20】', 1)[1]
+        self.assertIn('原稿未指定鏡頭或切點', last)
+        self.assertNotIn('鏡頭 1｜', last)
+
     def test_h3_uses_authored_cut_starts(self):
         commission = '鏡頭 1｜動作：A｜運鏡：B｜切點：00:00–00:03（段內）\n鏡頭 2｜動作：C｜運鏡：D｜切點：00:03–00:06（段內）'
         prompt = 'detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\noverall_soundscape:\nQuiet.'

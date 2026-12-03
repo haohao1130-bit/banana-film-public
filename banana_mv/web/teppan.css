@@ -391,6 +391,7 @@ body { background: var(--bg); }
 .counter .head-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .counter .head-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .head-controls .chip { min-height: 42px; background: transparent; color: var(--text); border-radius: 11px; }
+.head-controls #copy-ai-guide-top { color: var(--gold); border-color: #5a4529; white-space: nowrap; }
 .head-controls .chip[aria-expanded=true] { background: #30271b; color: var(--gold); border-color: #503c22; }
 .studio-tools { position: relative; }
 .studio-tools > summary { cursor: pointer; list-style: none; justify-content: center; min-width: 42px; }

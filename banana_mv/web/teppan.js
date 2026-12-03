@@ -1542,7 +1542,7 @@ function render() {
     : !canOrder() ? '蕉彌忙著，等這道炒完…'
     : nextAction() === 'repeat' ? '要改整道？在這裡說。只改一段？去「毛片」按「補拍這段」。'
     : '下一道想拍什麼？（換角：＋放圖，打「取代@圖片N」）';
-  if (nativeMode && !job) $('menu').placeholder = '貼上完整 H3 六欄全咒；多段用 CLIP 標記';
+  if (nativeMode && !job) $('menu').placeholder = '貼 ACT 劇情、逐鏡稿，或完整 H3 六欄';
   renderNativeMode();
   if ($('menu').disabled) closeMenuMention();
   $('add-image').hidden = Boolean(job) && !canOrder();
@@ -2680,8 +2680,11 @@ async function directorOrder(message) {
 }
 
 function looksLikeActScript(value) {
-  return (/^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value) &&
-    /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:SHOT|鏡頭|镜头)[ \t]*\d+/im.test(value)) ||
+  const hasActHeading = /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+[ \t]*(?:[｜|:：】][^\r\n]*)?[ \t]*\r?$/im.test(value);
+  const hasAct = /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?ACT[ \t]*\d+/im.test(value);
+  const namedShot = /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:SHOT|鏡頭|镜头)[ \t]*\d+/im.test(value);
+  const timedShot = /^[ \t]*(?:【[ \t]*)?\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至][ \t]*(?:\d+(?::\d+){0,2}(?:\.\d+)?|[?？])[ \t]*(?:s|秒)?[ \t]*】?[ \t]*\r?$/im.test(value);
+  return hasActHeading || (hasAct && (namedShot || timedShot)) ||
     /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*\d+[ \t]*段?[ \t]*[（(｜|:：][ \t]*\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至]/im.test(value);
 }
 async function importActScript(raw) {
@@ -2730,7 +2733,7 @@ function renderNativeMode() {
   $('native-mode').disabled = Boolean(job || pending || restoring || storyboard?.state === 'writing' ||
     storyboardAuto || storyboard?.current?.prompt_test);
   $('native-tip').textContent = nativeMode
-    ? '中文 ACT 由 27B 轉成六欄；已有六欄就直送。送出箭頭不開拍。'
+    ? '可貼 ACT 劇情或逐鏡稿，27B 會轉成六欄。已有六欄可直送；送出箭頭不開拍。'
     : looksLikeNative($('menu').value) ? '看起來是 H3 全咒，要切到手動全咒嗎？' : '';
   $('native-tip').hidden = !$('native-tip').textContent;
   $('native-start').hidden = !nativeMode || Boolean(job);
@@ -2747,8 +2750,9 @@ $('native-start').onclick = () => submitNative('start');
 async function submitNative(action) {
   if (!nativeMode || job || !canOrder() || storyboard?.state === 'writing' || storyboard?.current?.prompt_test) return;
   const raw = $('menu').value.trim();
+  if (isAiGuide(raw)) return showFeedback('這是給 AI 的教學。請把 AI 回傳的【逐鏡稿】貼到這裡。');
   if (looksLikeActScript(raw) && !looksLikeNative(raw)) return importActScript(raw);
-  if (!looksLikeNative(raw)) return showFeedback('請貼上逐鏡 ACT，或完整 H3 六欄全咒。');
+  if (!looksLikeNative(raw)) return showFeedback('請貼上 ACT 拍攝稿（有無逐鏡皆可），或完整 H3 六欄。');
   pending = true;
   showFeedback('');
   render();
@@ -2782,6 +2786,7 @@ $('menu-form').onsubmit = event => {
   event.preventDefault();
   const menu = $('menu').value.trim();
   if (!menu || !(canOrder() || canChat())) return;
+  if (isAiGuide(menu)) return showFeedback('這是給 AI 的教學。請把 AI 回傳的【逐鏡稿】貼到這裡。');
   if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu);
   if (nativeMode) return submitNative('validate');
   if (looksLikeNative(menu)) return showFeedback('看起來是 H3 全咒。請切到「手動全咒」再檢查或開拍。');
@@ -2951,85 +2956,35 @@ function openBlankAfterRestart() {
 }
 
 /* ---------- 點單規則與一鍵複製給 AI ---------- */
-const AI_GUIDE = `你是「蕉彌鐵板燒」的編劇助手。蕉彌鐵板燒是一個 AI 短片工具：使用者上傳角色圖，寫「共同設定」和「菜單」，蕉彌 27B 依菜單規劃分鏡並配成 MiniMax H3 提示詞，再交給 H3 生成。請依使用者想拍的故事，輸出下面兩份文字，格式務必照抄，程式是逐字解析的。
-
-【輸出一：共同設定】（貼在「共同設定」框，每段都會沿用）
-用「■ 標題」分區，建議依序：
-■ 角色與圖片綁定
-@圖片1＝小巫＝S1
-@圖片2＝小貓＝S2
-@圖片6＝居酒屋場景          ← 場景、道具圖不寫 S 代號
-規則：
-- @圖片N 對應使用者放的第 N 張圖（最多 8 張）；一行只綁一張，格式「@圖片N＝名字＝S代號」，等號用全形＝或半形=都可以。
-- S 代號 S1、S2…是角色代號，同時也是說話者代號，整部片固定不變。
-■ 主要角色聲音
-S1 小巫：
-溫柔清晰的年輕女性聲線，說話從容。
-（每個角色一段：第一行「S代號 名字：」，下面寫聲音與個性；角色之間空一行。）
-■ 新增客人（沒有圖的角色）
-S6＝白髮老人靈魂
-外觀：約 70 歲男性，長白髮、長白鬍鬚，穿樸素舊式長袍。
-聲音：溫和沙啞的老年男性聲線。
-規則：
-- 沒圖的角色寫成「S代號＝名字」，外觀與聲音緊接在下一行，最多 5 行，中間不能空行；角色之間空一行。程式只讀這 5 行來替他拍定裝照或抓參考圖。
-- 每個角色都要完整寫外觀，不要寫「同上」。
-- 半透明靈魂、幽靈等特殊外觀，每個角色都要寫明「皮膚、頭髮、衣服全部是灰白色半透明，沒有膚色、沒有彩色衣服」。
-■ 影像與表演
-寫畫風（例如「高品質 3D 奇幻動畫」或「真人電影質感」）、燈光、對話時的視線與聆聽反應、鏡頭語言。
-
-【輸出二：菜單】（貼在輸入框送出；建議一次 2～3 個 ACT，滿意再點下一道）
-每個 ACT 的格式：
-ACT 01｜00:00–00:10｜段落標題
-入鏡：S1、S6
-不入鏡：S2、S3
-背景：冤魂群眾在門口虛化
-
-00:00–00:04
-鏡頭位置、景別、運鏡＋具體動作，例如「低機位廣角，S6 跨過門檻，攝影機緩慢推進」。
-
-00:04–00:10
-在 S6 抬頭的動作尚未完成時切鏡，改為 S1 胸口以上近景……
-S1(溫柔地說):「歡迎光臨。」
-說話時 S1 視線看著畫面右側的 S6，不看鏡頭。
-
-音效：木門聲、腳步聲。
-BGM：神祕溫柔的鋼琴旋律。
-
-ACT 規則：
-1. ACT 從 01 開始連號；時間從 00:00 開始，前一個 ACT 的結束時間就是下一個的開始時間，不可重疊或跳號。每個 ACT 6～10 秒。
-2. 每個 ACT 都要寫「入鏡／不入鏡／背景」三行。整段沒有角色時寫「入鏡：無角色」「不入鏡：所有角色」，不要把 S1～S8 一個個列出來。
-3. ACT 內用「00:04–00:07」這種時間段分鏡，2～3 個時間段為主；每個時間段寫景別、機位、運鏡和具體動作，不要只寫情緒形容詞。
-4. 台詞固定格式：S1(語氣):「台詞」。只有真的說話的人才寫這種括號；沒有台詞的段落不要出現「(S1)」這種括號標記。畫外音寫 S1(畫外音，語氣):「台詞」。
-5. 每句台詞後寫視線：說話者看誰、看畫面哪一側、「不看鏡頭」。聆聽者寫「嘴巴閉合不說話」。
-6. 電影感剪接：在動作「尚未完成時」切到下一個鏡頭，讓下一鏡接續同一個動作；不要每個動作做完才換鏡。
-7. 一個 ACT 只寫這 10 秒內發生的事，下一個 ACT 直接延續上一個的結果，不要重演。
-8. 回憶、夢境等例外要在該段寫清楚（例如「回憶中的人物為生前樣貌，有自然膚色」）。
-9. 不要寫服裝細節讓 AI 重新設計衣服；有圖的角色照圖，沒圖的角色照共同設定。
-
-【中途換角色（使用者在輸入框打的指令，供參考）】
-放一張新圖後打：
-取代@圖片3
-@圖片3＝小狐＝S9
-活潑清脆的少女聲線。
-加人用「新增」，下一行「@圖片N＝名字＝S代號」（N＝目前張數＋1）；角色退場打「移除@圖片N」。
-
-請先輸出【共同設定】，再輸出【菜單】，兩份分別放在程式碼區塊裡，方便使用者複製。`;
+const AI_GUIDE = "你是蕉彌鐵板燒的分鏡助手。把我給的劇情、角色圖綁定及拍攝規格整理成繁體中文拍攝稿。保留故事、角色代號、原台詞和指定片長。只輸出兩個可分開複製的純文字程式碼區塊，標題寫在區塊內。不加 #、*、表格、大綱或解說；不用寫 H3 六欄，蕉彌會轉譯。\n\n第一區塊：【共同設定】\n只寫跨段需要的資料：已指定的全片畫幅與畫風、固定角色、跨段聲線、反覆出現的場景和重要道具。角色有圖時，一行一個「@圖片1＝角色名＝S1」，照原圖和原編號，不自行換圖換角。場景或道具圖用「@圖片N＝名稱」，不給 S 編號。重要角色沒圖時，寫「S編號＝名字」，下一行簡寫外貌與聲音；不要假裝有參考圖。聲線寫基準音色、語速和說話習慣，不把每句情緒鎖死。只出現一次的場景、道具、服裝變化、台詞或運鏡，放在當段 ACT。\n\n第二區塊：【逐鏡稿】\n每個 ACT 是一段生成，段數依劇情或原 ACT 表；5／10／15 秒是每段，不是全片。ACT 連號，用全片累計時間；SHOT 在每個 ACT 從 01 和 00:00 重新開始，鏡頭時間首尾相接，最後一鏡對齊段長。保留我已寫的段長與切點。每段先寫當段的出場角色、場景和必要起始狀態。預設照下方寫「【SHOT 01｜00:00–00:04】」這種標題，不要只寫時間；只有我指定要純 ACT 劇情才省略 SHOT。蕉彌 27B 會轉成 H3 六欄。\n\n只寫能拍到或聽到的事：誰站哪裡、朝誰動、手碰到什麼、對方看見後怎麼反應、鏡頭跟誰。把「很難過」寫成可見的變化，例如他想笑，嘴角卻抖了一下。可以邊走邊說、邊伸手邊抬眼；切在動作中間，下一鏡接同一個動勢，不要做完一動才開始下一動。相鄰 ACT 若是同一場，沿用上一段的站位、動勢、服裝和道具狀態，不重演。只有說話者標台詞，其他人自然聽或反應，不跟著對嘴。語氣、停頓、音效與 BGM 只在對當鏡有用時寫。\n\n格式範例，只學結構，不照抄劇情：\n【逐鏡稿】\nACT01｜00:00–00:10\n出場：S1、S2。場景：雪夜木屋。\n【SHOT 01｜00:00–00:04】\n側面中景。S1 推門，門縫剛透出暖光就切。\n【SHOT 02｜00:04–00:10】\n從屋內接同一次推門。S2 抬眼看見門外的人，眉頭由警覺轉為心疼，伸手示意他進來。\nS2：「快進來。」\n\n下一段是 ACT02｜00:10–00:20，SHOT 從 00:00 重新計時。這只是 10 秒示例；實際照我給的設定。";
+function isAiGuide(text) { return text.trim() === AI_GUIDE || (text.startsWith('你是蕉彌鐵板燒的分鏡助手。') && text.includes('格式範例，只學結構')); }
 $('open-guide').onclick = () => openSheet('sheet-guide');
-$('copy-ai-guide').onclick = async () => {
+let aiGuideFeedbackTimer;
+async function copyAiGuide(event) {
+  const fromTop = event.currentTarget === $('copy-ai-guide-top');
+  const top = $('copy-ai-guide-top');
   const status = $('copy-ai-status');
+  const box = $('ai-guide-fallback');
+  clearTimeout(aiGuideFeedbackTimer);
   try {
     await navigator.clipboard.writeText(AI_GUIDE);
     status.textContent = '已複製，貼給 AI 吧！';
-    $('ai-guide-fallback').hidden = true;
+    top.textContent = '✓ 已複製';
+    box.hidden = true;
   } catch {
-    const box = $('ai-guide-fallback');
+    top.textContent = '一鍵複製給 AI';
+    if (fromTop) openSheet('sheet-guide');
+    const scroll = $('sheet-guide');
+    scroll.scrollTop = 0;
     box.value = AI_GUIDE;
     box.hidden = false;
     box.focus();
     box.select();
-    status.textContent = '無法自動複製，請長按下面的文字全選複製。';
+    status.textContent = '無法自動複製，請全選下方文字複製。';
   }
-};
+  aiGuideFeedbackTimer = setTimeout(() => { top.textContent = '一鍵複製給 AI'; }, 2200);
+}
+$('copy-ai-guide').onclick = $('copy-ai-guide-top').onclick = copyAiGuide;
 
 /* ---------- 一鍵重啟（只有本機 5070 有重啟器時才顯示） ---------- */
 const instanceKey = 'banana_teppan_instance';

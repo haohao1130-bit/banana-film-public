@@ -90,7 +90,7 @@ def authored_dialogue(brief, shared):
     # When generated ACTs have labelled fields, only Action owns dialogue.
     # Quotes in camera, cut instructions and the outgoing context are reminders, not spoken again.
     actions = re.findall(r'(?m)^[ \t]*鏡頭\s*\d+\s*[｜|]\s*動作[：:]([^\r\n]*?)(?=\s*[｜|]\s*(?:運鏡|切點)[：:]|$)', brief)
-    locked_rows = re.findall(r'(?m)^[ \t]*指定對白[：:][ \t]*([^\r\n]+)', brief) if actions else []
+    locked_rows = re.findall(r'(?m)^[ \t]*指定對白[：:][ \t]*([^\r\n]+)', brief) if actions or '當段劇情（原稿未指定鏡頭或切點' in brief else []
     if locked_rows:
         brief = '\n'.join(locked_rows)
     elif actions:
