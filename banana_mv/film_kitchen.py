@@ -203,8 +203,11 @@ def update(body, action):
             if not isinstance(text, str) or not 1 <= len(text.strip()) <= 30000:
                 raise ValueError('請輸入菜單，最多 30000 字。')
             seconds, estimated = resolve_seconds(text, seconds)
-            if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 6 <= seconds <= 300:
-                raise ValueError('每道菜長度需介於 6–300 秒。')
+            if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 5 <= seconds <= 300:
+                raise ValueError('每道菜長度需介於 5–300 秒。')
+            prior_frames = sum(job['segments'][i]['frames'] for i in adopted(job))
+            if prior_frames + round(seconds * FPS) > 300 * FPS:
+                raise ValueError('這桌加上新段會超過 5 分鐘，請縮短新段或另開一桌。')
             attempt = new_attempt(text.strip(), seconds)
             if estimated:
                 attempt['estimated'] = True

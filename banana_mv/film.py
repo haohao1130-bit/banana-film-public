@@ -392,7 +392,8 @@ def validate_plan(raw,req,image_count):
         requested=round(seconds*FPS)
         exact_ten=bool(req.get('ten_second_delivery_v2')) and req['segment_seconds']==10 and req.get('segment_policy')=='capped'
         authored_clip=req.get('authored_clip_commissions',False)
-        if exact_ten or authored_clip:
+        short_kitchen = bool(req.get('kitchen_mode')) and seconds == 5
+        if exact_ten or authored_clip or short_kitchen:
             # The 10S selector means exact DELIVERY length (240 frames at
             # 24fps), not the shorter native 5+17*k rendering grid.
             if (exact_ten and not authored_clip and not req.get('python_clip_windows')
@@ -405,7 +406,7 @@ def validate_plan(raw,req,image_count):
         else:
             frames=5+((requested-5)//17)*17
             model_frames=frames
-        minimum=(req.get('dynamic_min_seconds',124/FPS) if req.get('segment_policy')=='dynamic'
+        minimum=5 if short_kitchen else (req.get('dynamic_min_seconds',124/FPS) if req.get('segment_policy')=='dynamic'
                  and not authored_clip and not req.get('python_clip_windows') else 124/FPS)
         if seconds<minimum-1e-8 or seconds>req['segment_seconds']+1e-8 or frames<math.ceil(minimum*FPS):
             raise ValueError(f"第 {i+1} 段排了 {seconds:g} 秒；合法範圍是 {minimum:.6f}–{req['segment_seconds']:g} 秒。"
@@ -491,7 +492,7 @@ def plan_film(cfg,job,originals,*,work=None,shared_setup=None):
     if dish_seconds is not None:
         # 蕉彌（Python）決定生成窗；9B 只分配戲，填的秒數一律不採用。
         from banana_mv.teppan_timing import clip_windows
-        windows = clip_windows(dish_seconds, req['segment_seconds'])
+        windows = [5] if dish_seconds == 5 else clip_windows(dish_seconds, req['segment_seconds'])
         req = dict(req, max_seconds=sum(windows) + 1e-6, target_seconds=sum(windows),
                    target_is_exact=False, timeline_tolerance=1.0, python_clip_windows=True)
         source.update(max_seconds=dish_seconds, target_is_exact=True, fixed_dish_seconds=dish_seconds)
@@ -951,14 +952,15 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         story = req.get('kitchen_menu')
         if not isinstance(story, str) or not 1 <= len(story.strip()) <= 30000:
             raise ValueError('請貼上完整 H3 全咒，最多 30000 字。')
-        cap = 15 if req.get('width') in (480, 854) else 10
+        from film_v2.teppan_specs import cap_for_width
+        cap = cap_for_width(req.get('aspect', '16:9'), req.get('width'))
         chosen = req.get('max_seconds', 'auto')
-        if chosen != 'auto' and (type(chosen) not in (int, float) or not math.isfinite(chosen) or not 6 <= chosen <= 300):
-            raise ValueError('手動全咒片長需在 6–300 秒。')
+        if chosen != 'auto' and (type(chosen) not in (int, float) or not math.isfinite(chosen) or not 5 <= chosen <= 300):
+            raise ValueError('手動全咒片長需在 5–300 秒。')
         clips = split_native_h3(story, 10 if chosen == 'auto' else chosen)
         for i, (seconds, text) in enumerate(clips, 1):
-            if not 124/FPS - 1e-8 <= seconds <= cap:
-                raise ValueError(f'第 {i} 段片長超出上限 {cap} 秒或低於 5.17 秒；多段請分別標 CLIP。')
+            if seconds != 5 and not 124/FPS - 1e-8 <= seconds <= cap:
+                raise ValueError(f'第 {i} 段片長超出上限 {cap} 秒或不是合法的 5 秒／5.17 秒以上；多段請分別標 CLIP。')
             try:
                 validate_h3_sections(text)
             except ValueError as error:
@@ -1019,8 +1021,9 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             raise ValueError(f'這個解析度每段最多 {max_cap} 秒。')
     dynamic=chunk=='auto'
     if dynamic:chunk=15
-    if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not 6<=maximum<=300:
-        raise ValueError('片長上限為 6–300 秒。')
+    minimum_total = 5 if req.get('kitchen_mode') else 6
+    if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not minimum_total<=maximum<=300:
+        raise ValueError(f'片長上限為 {minimum_total}–300 秒。')
     if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in (6,10,15):raise ValueError('分段上限請選 6、10 或 15 秒。')
     estimated_storyboard = (req.get('kitchen_mode') and req.get('storyboard_version')
                             and req.get('storyboard_estimated_seconds') is True)
@@ -1139,7 +1142,8 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             from banana_mv.direction_contract import validate_h3_sections
             validate_h3_sections(h3_prompt)
         authored=sum(seconds for seconds,_ in manual_clips)
-        if not 124/FPS-1e-8<=authored<=300:raise ValueError('H3 全咒總長需在 5.17–300 秒。')
+        if not (native_kitchen and authored == 5) and not 124/FPS-1e-8<=authored<=300:
+            raise ValueError('H3 全咒總長需在 5.17–300 秒。')
         if authored > float(req['target_seconds']) + float(req['timeline_tolerance']) + 1e-8:
             raise ValueError(f'手動全咒總時長 {authored:.2f} 秒超過本次設定 {float(req["target_seconds"]):g} 秒。')
         # 全片設定是「上限」：照使用者寫的分段秒數精確交付，短於上限也可以。

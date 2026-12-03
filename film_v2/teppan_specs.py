@@ -21,12 +21,12 @@ def _int_field(value, allowed, label):
 def _total(value):
     if value == 'auto':
         return value
-    if type(value) is not int or not 6 <= value <= 300:
-        raise ValueError('全片秒數需為 6–300 整秒。')
+    if type(value) is not int or not 5 <= value <= 300:
+        raise ValueError('全片秒數需為 5–300 整秒。')
     return value
 
 def _max_cap(resolution):
-    return 15 if resolution == 480 else 10
+    return 10 if resolution == 720 else 15
 
 
 def cap_for_width(aspect, width):
@@ -131,7 +131,7 @@ def shooting_context(spec, chat_only, slots):
         '可引用圖片槽': ['@圖片'+str(i) for i,slot in enumerate(slots[:8],1) if slot],
         '可選比例': ASPECTS,'可選解析度':RESOLUTIONS,'可選採樣步數':STEPS,
         '分段上限選項': [v for v in CAPS if v <= _max_cap(spec['resolution'])],
-        '規則': '不要另猜已選值、時間表、空圖槽。若總長為 auto，可以提議片長；分段須連續，每段至少 6 秒、不超上限。'
+        '規則': '不要另猜已選值、時間表、空圖槽。若總長為 auto，可以提議片長；分段須連續、不超上限；全片只有 5 秒時可做為單一段，其他分段每段至少 6 秒。'
     }
 
 def normalize_subshots(draft, expected):
@@ -179,7 +179,7 @@ def finalize_chat(reply,spec,chat_only,slots,source=''):
     total=windows[-1][1] if windows else 0
     selected=spec['seconds']
     cap=spec['segment_seconds']
-    if not windows or (selected!='auto' and total!=selected) or not 6<=total<=300:
+    if not windows or (selected!='auto' and total!=selected) or not 5<=total<=300:
         return '這次分鏡時間沒有對上已選片長，原稿保留，請再試一次。', 'clarify', None
     try:
         if _timeline(total,cap)!=windows:

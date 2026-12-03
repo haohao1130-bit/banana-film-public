@@ -562,7 +562,7 @@ function syncPills() {
   const cap = singleSegmentCap();
   const hint = $('seconds-cap-hint');
   hint.hidden = cap >= 15;
-  if (cap < 15) hint.textContent = '目前每段最多 ' + cap + ' 秒；15 秒限 480P 且單段上限允許時使用。';
+  if (cap < 15) hint.textContent = '目前每段最多 ' + cap + ' 秒；15 秒可用於 480P／576P。';
   for (const group of document.querySelectorAll('.pills')) {
     const value = $(group.dataset.target).value;
     for (const option of group.querySelectorAll('button')) {
@@ -583,7 +583,7 @@ function requestResolution(request) {
   return [480, 576, 720].includes(width) ? width : 720;
 }
 function recommendedCap(resolution = $('resolution').value) {
-  return Number(resolution) === 480 ? 15 : 10;
+  return Number(resolution) === 720 ? 10 : 15;
 }
 function estimateCap() {
   return job?.request?.segment_seconds ?? recommendedCap();
@@ -605,6 +605,7 @@ function profileText() {
 
 /* ---------- 估價 ---------- */
 function clipWindows(total, cap = 10) {
+  if (total === 5) return [5];
   const minimum = 124 / 24;
   total = Math.max(total, minimum);
   const count = Math.max(1, Math.ceil(total / cap - 1e-9));
@@ -1789,7 +1790,7 @@ async function projects() {
 function directorOrderSeconds(message) {
   const m = message.match(/(?:拍|改(?:成|為)?|做(?:成)?|片長(?:要|為|是)?|給我)\s*(\d+(?:\.\d+)?)\s*秒/);
   const value = Number(m?.[1]);
-  return value >= 6 && value <= 180 ? value : null;
+  return value >= 5 && value <= 300 ? value : null;
 }
 function storyboardPost(endpoint, data, title) {
   return api('api/film/kitchen/' + endpoint, {
@@ -1881,19 +1882,6 @@ function renderStoryboard() {
     pane.append(archiveBox);
   }
   const open = index => expanded.has(String(index));
-  if (!nativeMode && !job && storyboard?.state !== 'writing') {
-    const selected = Number($('seconds').value);
-    const total = el('input', {attrs: {type: 'number', min: '6', max: '300', 'aria-label': '全片秒數'}});
-    total.value = String(current?.settings.max_seconds || selected || 30);
-    const suggested = recommendedCap();
-    const cap = el('select', {attrs: {'aria-label': '每段上限'}}, [6, 10, 15].filter(n => n <= suggested).map(n => new Option(n + ' 秒', n)));
-    cap.value = String(current && requestResolution(current.settings) === Number($('resolution').value)
-      ? Math.min(current.settings.segment_seconds || suggested, suggested) : suggested);
-    pane.append(el('div', {className: 'actions'}, [para('全片秒數'), total, para('每段上限'), cap,
-       btn('寫全片大綱', () => startStoryboard(Number(total.value), Number(cap.value)), true),
-       btn('試寫不開拍', () => startTrial($('menu').value.trim() ||
-         directorTurns.findLast(t => t.role === 'user')?.content || '', Number(total.value), Number(cap.value)))]));
-  }
   if (!view) {
     const clips = job?.segments ?? [];
     if (!clips.length) {
@@ -2300,6 +2288,7 @@ function discussingCue(message) {
 }
 function wantsShortOutline(message) {
   const cue = commandProse(message);
+  if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(cue.trim())) return true;
   if (/(?:不要|先別|不用|先不用|先不必)\s*(?:看|寫|給|出|列|整理)(?:任何|完整|全片|故事)?(?:大綱|故事方向)/.test(cue) ||
       /(?:先聊|只聊|只討論|先講講)/.test(cue)) return false;
   return /(?:先|只|想|給我|讓我|我要|幫我|請).{0,12}(?:看|寫|給|出|列|整理|做|說).{0,9}(?:大綱|故事方向)|(?:大綱|故事方向).{0,10}(?:先看|給我看|我看看)/.test(cue);
@@ -2370,13 +2359,13 @@ function trialTiming(cue, selected = 'auto', resolution = 480) {
     selected === 'auto' ? 30 : Number(selected), cap: cap ? Number(cap[1] || cap[2]) : recommendedCap(resolution)};
 }
 async function startTrial(cue, total, cap) {
-  if (!cue) return showFeedback('先輸入粗 CUE，再按「試寫不開拍」。');
+  if (!cue) return showFeedback('請在聊天輸入「試寫：」加上想拍的劇情。');
   if (job || pending || restoring || storyboard?.state === 'writing')
     return showFeedback('請在空桌或未開拍的分鏡開試寫。');
   const spec = shootingSnapshot();
   if (cap > recommendedCap(spec.resolution)) return showFeedback(spec.resolution + 'P 每段最多 ' + recommendedCap(spec.resolution) + ' 秒。');
-  if (!Number.isInteger(total) || total < 6 || total > 300)
-    return showFeedback('試寫全片請選 6–300 秒。');
+  if (!Number.isInteger(total) || total < 5 || total > 300)
+    return showFeedback('試寫全片請選 5–300 秒。');
   applyChatBindings(cue);
   if (!$('shared').value.trim() && !localSlots.some(Boolean))
     $('shared').value = '場景、人物與服裝依本桌分鏡一路延續；只拍使用者指定的角色。';
@@ -2425,9 +2414,6 @@ async function directorOrder(message) {
       render();
     } catch (error) { showFeedback(error.message); }
     return;
-  }
-  if (/^(?:寫|整理|產生)(?:全片)?大綱[。！!]?$/u.test(message)) {
-    return startStoryboard(dishSeconds() === 'auto' ? 30 : dishSeconds(), recommendedCap());
   }
   const outlineOnly = wantsShortOutline(message) || (!job && !storyboard && editsShortOutline(message, directorTurns));
   const discussOnly = !outlineOnly && (wantsPlainChat(message) || discussingCue(message));

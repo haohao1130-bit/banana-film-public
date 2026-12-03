@@ -87,6 +87,9 @@ def fit_chain5_delivery(job, seg, prefix):
     """
     if not prefix or seg.get('status') == 'done':
         return False
+    # A 5-second Teppan take needs the next render bucket with a five-frame guide.
+    if job.get('request', {}).get('kitchen_mode') and seg['frames'] == 5 * FPS:
+        return False
     legal = 5 + 17 * ((seg['frames'] + prefix - 5) // 17)
     frames = legal - prefix
     if legal < 124 or frames < 1 or (frames, seg.get('model_frames')) == (seg['frames'], legal):

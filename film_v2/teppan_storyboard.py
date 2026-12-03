@@ -63,8 +63,10 @@ def status(root, table):
 
 
 def timeline(total, cap):
-    if type(total) is not int or not 6 <= total <= 300 or cap not in (6, 10, 15):
-        raise ValueError('全片需為 6–300 整秒，每段上限為 6、10 或 15 秒。')
+    if type(total) is not int or not 5 <= total <= 300 or cap not in (6, 10, 15):
+        raise ValueError('全片需為 5–300 整秒，每段上限為 6、10 或 15 秒。')
+    if total == 5:
+        return [{'start': 0, 'end': 5}]
     count = math.ceil(total / cap)
     if total < count * 6:
         raise ValueError('這個片長和分段上限會產生不足 6 秒的片段。')

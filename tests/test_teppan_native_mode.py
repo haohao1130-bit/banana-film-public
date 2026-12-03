@@ -38,6 +38,12 @@ class NativeKitchenTest(unittest.TestCase):
         multi=self.check(self.spec('=== CLIP 1 (6s) ===\n'+RAW+'\n=== CLIP 2 (6s) ===\n'+RAW,'auto'))
         self.assertEqual(multi['segments'],2)
 
+    def test_five_seconds_and_576_cap(self):
+        self.assertEqual(self.check(self.spec(seconds=5))['duration'], 5)
+        self.assertEqual(self.check(dict(self.spec(seconds=15), width=1024))['duration'], 15)
+        with self.assertRaisesRegex(ValueError, '上限 10 秒'):
+            self.check(dict(self.spec(seconds=15), width=1280))
+
     def test_incomplete_and_bad_reference_never_fall_back(self):
         for text,expected in [(RAW.split('non_diegetic_music:')[0],'六個區塊'),
                               (RAW.replace('Picture 1','Picture 2'),'未連接的圖片'),

@@ -17,10 +17,10 @@ class ResolutionProfiles(unittest.TestCase):
                                '4:5': (576,720), '1:1': (576,576)}.items():
             self.assertEqual(output_dimensions(aspect, target[0]), target)
             self.assertTrue(all(model >= exact for model,exact in zip(dimensions(aspect,target[0]),target)))
-            self.assertEqual(cap_for_width(aspect, target[0]), 10)
+            self.assertEqual(cap_for_width(aspect, target[0]), 15)
 
     def test_resolution_changes_estimates_and_model_context(self):
-        expected = [(480, 854, 15, 2), (576, 1024, 10, 3), (720, 1280, 10, 3)]
+        expected = [(480, 854, 15, 2), (576, 1024, 15, 2), (720, 1280, 10, 3)]
         for resolution, width, cap, count in expected:
             with self.subTest(resolution=resolution):
                 spec,_ = shooting_settings(dict(resolution=resolution, sampling_steps=6, aspect='16:9',
@@ -36,8 +36,15 @@ class ResolutionProfiles(unittest.TestCase):
                                    segment_profile=(resolution,cap))
                 self.assertIn(f'{resolution}P，建議每段最多 {cap} 秒', answer['reply'])
 
+    def test_short_and_maximum_timeline(self):
+        self.assertEqual(timeline(5, 15), [{'start': 0, 'end': 5}])
+        self.assertEqual(len(timeline(300, 15)), 20)
+        self.assertEqual(len(timeline(300, 10)), 30)
+        with self.assertRaises(ValueError):
+            timeline(301, 15)
+
     def test_invalid_plan_rejected_before_writing_or_rendering(self):
-        for aspect,width in [('16:9',1024),('9:16',576),('16:9',1280)]:
+        for aspect,width in [('9:16',720),('16:9',1280)]:
             with tempfile.TemporaryDirectory() as directory:
                 root=Path(directory)
                 with self.assertRaisesRegex(ValueError,'每段最多 10 秒'):

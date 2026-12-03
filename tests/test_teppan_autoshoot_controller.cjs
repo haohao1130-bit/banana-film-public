@@ -63,6 +63,8 @@ o=await run('延續上一段劇情，接下來椅子翻轉',{hasJob:true,change:
 o=await run('改成拍椅子舞，不要鋼管',{hasJob:true});a.deepEqual(o.calls,[['repeat',6]]);
 o=await run('改成拍椅子舞，不要鋼管',{hasJob:true,selected:true});a.equal(o.posted.length,0);a.equal(o.calls.length,0);
 o=await run('延續上一段，改走低角度',{hasJob:true,status:'chat'});a.equal(o.calls.length,0);
+o=await run('寫全片大綱');a.equal(o.posted[0].turn_mode,'outline');a.equal(o.calls.length,0);
+o=await run('整理大綱');a.equal(o.posted[0].turn_mode,'outline');a.equal(o.calls.length,0);
 o=await run('先聊，這個要怎麼改',{hasJob:true});a.equal(o.posted[0].turn_mode,'discussion');
 a.equal(o.calls.length,0);await ctx.directorOrder('開拍');a.deepEqual(o.calls,[]);
 o=await run('先看分鏡，續拍上一場，別開拍。',{hasJob:true});
