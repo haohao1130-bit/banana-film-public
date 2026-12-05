@@ -686,6 +686,12 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
 
     req=job['request'];offset=int(bool(tail) or deferred_tail);brief=seg['director_plan']['event']
     fixed=seg.get('fixed_reference_settings') or job.get('shared_setup','')
+    teppan_writer = bool(model_writer and req.get('teppan_h3_27b'))
+    if teppan_writer:
+        from film_v2 import teppan_h3
+    style = req['visual_style']
+    if teppan_writer and style in ('真人電影', '動畫', '依故事決定') and teppan_h3.authored_3d(fixed, brief):
+        style = '3D 動畫'
     if req.get('fixed_reference_version')==1 and not fixed:
         raise ValueError('當段缺少固定角色表與場景設定，請重新產生劇本。')
     hidden = set()
@@ -693,11 +699,15 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
         planned_hidden = seg.get('absent_cast_pictures')
         hidden = (set(planned_hidden) if planned_hidden is not None and not correction else
                   kitchen_absent_pictures(brief + ('\n' + correction if correction else ''), fixed))
+    writer_fixed = teppan_h3.local_reference_settings(
+        fixed, '\n'.join(filter(None, (brief, correction))), hidden) if teppan_writer else fixed
+    if job.get('kitchen'):
         fixed = '\n'.join(line for line in fixed.splitlines()
                          if not any(int(n) in hidden for n, _ in _CAST_BINDING.findall(line)))
     brief = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', brief)
     fixed = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', fixed)
-    task={'seconds':seg['seconds'],'style':req['visual_style'],'sound_mode':req['sound_mode'],
+    writer_fixed = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', writer_fixed) if teppan_writer else fixed
+    task={'seconds':seg['seconds'],'style':style,'sound_mode':req['sound_mode'],
           'reference_count':len(originals)+offset,
           'current_clip_commission':brief}
     # 9B 看圖會自己猜物種：原創吉祥物蕉彌被寫成兔子、生物、貓科（實測 c15e16581a5e 變成黃貓）。
@@ -745,7 +755,7 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
         'instruction':('Complete only the commissioned film ending.' if final else
                        'Continue the current scene through this production boundary. Do not invent a stop, closing beat or music ending. '
                        'Preserve any pause or resolution explicitly required by the local commission.')}
-    if fixed:task['fixed_reference_settings']=fixed
+    if writer_fixed:task['fixed_reference_settings']=writer_fixed
     continuity = None
     if req.get('teppan_h3_27b'):
         from film_v2 import teppan_notebook, teppan_drama
@@ -796,8 +806,12 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
              'This is not an actor or a character reference.')
     if correction:task.update(original_prompt=base,local_correction=correction)
     text=json.dumps(task,ensure_ascii=False)
-    guide=Path(cfg['guides']['ref']).read_text(encoding='utf-8')
-    system=guide+'\n'+WRITER+'\n'+H3_SKILL_TIPS+'\n'+FILM_INTENSITY[req['intensity']]
+    guide = teppan_h3.TEPPAN_H3_GUIDE if teppan_writer else Path(cfg['guides']['ref']).read_text(encoding='utf-8')
+    writer = WRITER
+    if teppan_writer:
+        writer = writer.replace("use the guide's stable speaker IDs (S1), (S2)",
+                                'preserve the authored S voice IDs')
+    system=guide+'\n'+writer+'\n'+H3_SKILL_TIPS+'\n'+FILM_INTENSITY[req['intensity']]
     refs=([tail] if tail else [])+list(originals)
     withheld = {n + offset for n in hidden}
     pictures = _pictures(refs) if not withheld and not deferred_tail else []

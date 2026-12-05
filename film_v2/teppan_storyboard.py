@@ -670,6 +670,10 @@ def build_request(plan):
     menu = '\n\n'.join(parts)
     request = dict(plan['settings'], kitchen_mode=True, kitchen_menu=menu, storyboard_version=plan['version'],
                    teppan_h3_27b=True)
+    if plan.get('imported_script') and request.get('visual_style', '真人電影') == '真人電影':
+        from film_v2.teppan_h3 import authored_3d
+        if authored_3d(request.get('kitchen_shared_setup'), menu):
+            request['visual_style'] = '動畫'
     if plan.get('imported_script') or plan['settings'].get('fixed_segment_seconds'):
         request['teppan_exact_act_times'] = True
     if drama.enabled(plan):

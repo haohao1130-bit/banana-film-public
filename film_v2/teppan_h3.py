@@ -18,7 +18,7 @@ from banana_mv.scene_state import atomic_json
 from film_v2 import teppan_agent as agent
 
 
-WRITER_ID = 'bonsai27b-h3-batch-v2'
+WRITER_ID = 'bonsai27b-h3-batch-v3'
 _CJK = re.compile(r'[\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
 _SHOT = re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
@@ -43,6 +43,86 @@ _H3_SHOT_BODY = re.compile(
     r'^[ \t]*detailed_description[ \t]*:[ \t]*(.*?)^[ \t]*overall_soundscape[ \t]*:',
     re.M | re.S,
 )
+
+
+# The external H3 guide numbers voices by order of first speech. Teppan's
+# commissioned S IDs must instead survive every shot, clip and retake.
+TEPPAN_H3_GUIDE = (
+    'Write these six nonempty H3 sections in order: subject_definitions, summary, retention_analysis, '
+    'detailed_description, overall_soundscape, non_diegetic_music. Put each field heading on its own line '
+    'with a colon. Define stable <Subject N> identities and bind only supplied <Picture N> references. '
+    'Start each shot on its own line with [Shot N]. Leave Shot 1 untimed; subsequent shots start with '
+    'At MM:SS.mmm, using clip-local times. For speech write <Subject N> (Sx) says, <d>[Language] text</d>. '
+    'Use the authored S ID throughout, regardless of speaking order; Subject and Picture numbering do '
+    'not determine voice IDs. For speakers without an authored S ID use a distinct stable unused tag. '
+    'Reserve voice tags for actual speech in shot prose. Keep SFX and ambience in overall_soundscape '
+    'and any commissioned score in non_diegetic_music; use N/A when no music is requested.'
+)
+_3D_STYLE = re.compile(r'(?i)3D[ \t]*(?:動畫|卡通|渲染|風格|animation|animated|render(?:ed|ing)?)')
+
+
+def authored_3d(*texts):
+    return any(_3D_STYLE.search(text) for text in texts if text)
+
+
+_CAST_SECTION = re.compile(r'^【(?:固定角色設定|角色設定|角色代號|角色表|人物設定)】')
+_SETTING_BOUNDARY = re.compile(
+    r'^(?:#{1,6}\s|[━─]{3,}|【(?:全片|道具|場景|場地|背景|環境|風格|畫風|BGM|SFX|音效|音樂)|(?:全片[^：:]*|道具|場景|場地|背景|環境|風格|畫風|BGM|SFX|音效|音樂)[：:])', re.I)
+_ROLE_ROW = re.compile(
+    r'^(?:[-*•]\s*)?(?:【\s*)?(?:(?:<Picture (\d+)>\s*[=＝]\s*)?)'
+    r'(S[1-8]|NPC\d+)(?![A-Za-z0-9])(?:[ \t]*[=＝:：]?[ \t]*)'
+    r'([\u3400-\u9fff・·／/]{2,32})?', re.I)
+_NAMED_ROW = re.compile(r'^(?:[-*•]\s*|\d+[.、）)]\s*)?(?:【)?([\u3400-\u9fff・·]{2,12})(?:[：:（(]|】|$)')
+
+
+def local_reference_settings(fixed, brief, hidden):
+    """Project structured cast rows onto local performers, preserving other settings."""
+    from banana_mv.film import _CAST_BINDING, _CAST_ROLE, _NOT_ONSCREEN, _ROLE_RANGE, scene_pictures
+    unquoted = re.sub(r'「[^」\n]*」|『[^』\n]*』', '「」', brief)
+    local = _NOT_ONSCREEN.sub('', unquoted)
+    # An explicit speech or sound cue can need an actor who never appears.
+    local += '\n' + '\n'.join(row for row in unquoted.splitlines() if re.search(
+        r'指定(?:具名)?對白|Audio[：:]|幕外|畫外|旁白|同期|不入鏡.{0,12}(?:說|喊|問)', row, re.I))
+    roles = {role.upper() for role in re.findall(r'(?<![A-Za-z0-9])(?:S[1-8]|NPC\d+)(?![A-Za-z0-9])', local, re.I)}
+    for first, last in _ROLE_RANGE.findall(local):
+        roles.update(f'S{role}' for role in range(int(first), int(last) + 1))
+    pictures = set(re.findall(r'<Picture (\d+)>', local))
+    cast_bindings = {name: (number, role.upper()) for number, name, role in _CAST_ROLE.findall(fixed)}
+    role_names = {role: name for name, (_, role) in cast_bindings.items()}
+    scenes = scene_pictures(fixed)
+    lines = []
+    in_cast = False
+    keep_actor = None
+
+    def named_here(name):
+        return any(alias and alias in local for alias in re.split(r'[/／]', name))
+
+    for line in fixed.splitlines():
+        entry = line.strip()
+        if _CAST_SECTION.match(entry):
+            in_cast, keep_actor = True, None
+        else:
+            binding = _CAST_BINDING.search(entry)
+            role_row = _ROLE_ROW.match(entry)
+            named = _NAMED_ROW.match(entry) if in_cast else None
+            if binding and int(binding[1]) not in scenes:
+                number, name = binding.groups()
+                role = cast_bindings.get(name, (None, None))[1]
+                keep_actor = (int(number) not in hidden
+                              and (number in pictures or role in roles or named_here(name)))
+            elif role_row:
+                number, role, name = role_row.groups()
+                role = role.upper()
+                keep_actor = role in roles or number in pictures or named_here(role_names.get(role, name or ''))
+            elif binding or _SETTING_BOUNDARY.match(entry):
+                in_cast, keep_actor = False, None
+            elif named:
+                keep_actor = named_here(named[1])
+            elif not entry or entry.startswith('【'):
+                in_cast, keep_actor = (in_cast and not entry), None
+        if keep_actor is not False:
+            lines.append(line)
+    return '\n'.join(lines).strip()
 
 
 def _jpeg_data_url(image):
