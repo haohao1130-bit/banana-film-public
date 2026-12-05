@@ -686,6 +686,12 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
 
     req=job['request'];offset=int(bool(tail) or deferred_tail);brief=seg['director_plan']['event']
     fixed=seg.get('fixed_reference_settings') or job.get('shared_setup','')
+    teppan_writer = bool(model_writer and req.get('teppan_h3_27b'))
+    if teppan_writer:
+        from film_v2 import teppan_h3
+    style = req['visual_style']
+    if teppan_writer and style in ('真人電影', '動畫', '依故事決定') and teppan_h3.authored_3d(fixed, brief):
+        style = '3D 動畫'
     if req.get('fixed_reference_version')==1 and not fixed:
         raise ValueError('當段缺少固定角色表與場景設定，請重新產生劇本。')
     hidden = set()
@@ -693,11 +699,15 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
         planned_hidden = seg.get('absent_cast_pictures')
         hidden = (set(planned_hidden) if planned_hidden is not None and not correction else
                   kitchen_absent_pictures(brief + ('\n' + correction if correction else ''), fixed))
+    writer_fixed = teppan_h3.local_reference_settings(
+        fixed, '\n'.join(filter(None, (brief, correction))), hidden) if teppan_writer else fixed
+    if job.get('kitchen'):
         fixed = '\n'.join(line for line in fixed.splitlines()
                          if not any(int(n) in hidden for n, _ in _CAST_BINDING.findall(line)))
     brief = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', brief)
     fixed = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', fixed)
-    task={'seconds':seg['seconds'],'style':req['visual_style'],'sound_mode':req['sound_mode'],
+    writer_fixed = _PICTURE_TAG.sub(lambda m: f'<Picture {int(m[1])+offset}>', writer_fixed) if teppan_writer else fixed
+    task={'seconds':seg['seconds'],'style':style,'sound_mode':req['sound_mode'],
           'reference_count':len(originals)+offset,
           'current_clip_commission':brief}
     # 9B 看圖會自己猜物種：原創吉祥物蕉彌被寫成兔子、生物、貓科（實測 c15e16581a5e 變成黃貓）。
@@ -745,7 +755,7 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
         'instruction':('Complete only the commissioned film ending.' if final else
                        'Continue the current scene through this production boundary. Do not invent a stop, closing beat or music ending. '
                        'Preserve any pause or resolution explicitly required by the local commission.')}
-    if fixed:task['fixed_reference_settings']=fixed
+    if writer_fixed:task['fixed_reference_settings']=writer_fixed
     continuity = None
     if req.get('teppan_h3_27b'):
         from film_v2 import teppan_notebook, teppan_drama
@@ -774,6 +784,17 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             'between the speaker and the line, because H3 voices a line with the nearest preceding (Sx). '
             'The continuation picture has no speaking identity. Preserve the authored actor performing each action.'
         )
+    if model_writer and req.get('teppan_h3_27b') and req['sound_mode'] != 'ambient':
+        from film_v2.teppan_h3 import named_dialogue
+        if named := named_dialogue(brief):
+            task['authored_named_dialogue'] = named
+            task['named_dialogue_contract'] = (
+                'Keep the source name immediately after <Subject N> is in subject_definitions, then a comma '
+                'and the English description. Use that same subject in the shot, preserve any established picture '
+                'or S voice binding, and express the listed delivery as English before <d>. Copy every line verbatim. '
+                'The lock restates the action; do not repeat it as another line. Never equate an ambiguous alias '
+                'with another character or assign an existing S voice based on the subject number.'
+            )
     task['genres']=[GENRES[g] for g in req.get('genres',[])]
     if motion_prefix(job, seg):
         task['motion_context']='The first five render frames continue the preceding clip and are trimmed before delivery. Continue its motion into this local event; do not replay the previous event. Context is not another actor or numbered Picture reference.'
@@ -785,8 +806,12 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
              'This is not an actor or a character reference.')
     if correction:task.update(original_prompt=base,local_correction=correction)
     text=json.dumps(task,ensure_ascii=False)
-    guide=Path(cfg['guides']['ref']).read_text(encoding='utf-8')
-    system=guide+'\n'+WRITER+'\n'+H3_SKILL_TIPS+'\n'+FILM_INTENSITY[req['intensity']]
+    guide = teppan_h3.TEPPAN_H3_GUIDE if teppan_writer else Path(cfg['guides']['ref']).read_text(encoding='utf-8')
+    writer = WRITER
+    if teppan_writer:
+        writer = writer.replace("use the guide's stable speaker IDs (S1), (S2)",
+                                'preserve the authored S voice IDs')
+    system=guide+'\n'+writer+'\n'+H3_SKILL_TIPS+'\n'+FILM_INTENSITY[req['intensity']]
     refs=([tail] if tail else [])+list(originals)
     withheld = {n + offset for n in hidden}
     pictures = _pictures(refs) if not withheld and not deferred_tail else []
@@ -822,6 +847,10 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
             normalized = normalize_prompt(raw,len(refs)+int(bool(deferred_tail)))
+            if model_writer and req.get('teppan_h3_27b'):
+                from film_v2.teppan_h3 import translate_visual_terms, validate_voice_codes
+                validate_voice_codes(normalized, brief, locks)
+                normalized = translate_visual_terms(normalized, job, seg)
             if continuity:
                 normalized = teppan_notebook.imprint(normalized, continuity)
             if req.get('teppan_h3_27b') and locks:
@@ -951,9 +980,18 @@ def declared_film_seconds(story):
     return declared[0]
 
 
-def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
+def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False, rough_kitchen=False):
     req=dict(req)
-    if validate_only and not native_kitchen:
+    req.pop('teppan_rough_cue', None)
+    if rough_kitchen:
+        from banana_mv.film_kitchen import rough_cue_text
+        menu = rough_cue_text(req.get('kitchen_menu'))
+        for key in ('storyboard_version', 'storyboard_continuity', 'verified_teppan_preview',
+                    'teppan_exact_act_times', 'teppan_drama_card', 'teppan_stage_anchor'):
+            req.pop(key, None)
+        req.update(kitchen_mode=True, teppan_h3_27b=True, teppan_rough_cue=True,
+                   prompt=menu, auto_cast_frames=False, cast_fitting=False, rewriter_thinking=False)
+    if validate_only and not (native_kitchen or rough_kitchen):
         raise ValueError('格式預檢僅限鐵板燒手動全咒。')
     if native_kitchen:
         from banana_mv.direction_contract import validate_h3_sections
@@ -986,7 +1024,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
                    auto_cast_frames=False, cast_fitting=False, rewriter_thinking=False)
     if prompt_test and not (req.get('teppan_h3_27b') and req.get('kitchen_mode')):
         raise ValueError('試寫只能使用完整的鐵板燒分鏡。')
-    if req.get('teppan_h3_27b') and not (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str)):
+    if req.get('teppan_h3_27b') and not (rough_kitchen or (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str))):
         raise ValueError('27B H3 備稿只支援已確認版本的蕉彌鐵板燒分鏡。')
     if req.get('kitchen_mode'):
         shared = req.get('kitchen_shared_setup', '')
@@ -1005,7 +1043,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         req.update(delivery)
         if resolution is not None:
             req['width'] = {480: 854, 576: 1024, 720: 1280}[resolution] if req.get('aspect') == '16:9' else resolution
-        if req.get('max_seconds') == 'auto':
+        if not rough_kitchen and req.get('max_seconds') == 'auto':
             from banana_mv.teppan_timing import estimate_menu
             req['max_seconds'] = estimate_menu(menu)['seconds']
             req['kitchen_estimated'] = True
@@ -1033,10 +1071,13 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             raise ValueError(f'這個解析度每段最多 {max_cap} 秒。')
     dynamic=chunk=='auto'
     if dynamic:chunk=15
+    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in ((5,6,10,15) if req.get('kitchen_mode') else (6,10,15)):raise ValueError('分段秒數不在可用範圍。')
+    if rough_kitchen and selected == 'auto':
+        from banana_mv.film_kitchen import resolve_seconds
+        maximum, req['kitchen_estimated'] = resolve_seconds(menu, selected, cap=chunk)
     minimum_total = 5 if req.get('kitchen_mode') else 6
     if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not minimum_total<=maximum<=300:
         raise ValueError(f'片長上限為 {minimum_total}–300 秒。')
-    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in ((5,6,10,15) if req.get('kitchen_mode') else (6,10,15)):raise ValueError('分段秒數不在可用範圍。')
     estimated_storyboard = (req.get('kitchen_mode') and req.get('storyboard_version')
                             and req.get('storyboard_estimated_seconds') is True)
     exact = not estimated_storyboard and (declaration is not None or preference in ('custom', 'selector'))
@@ -1094,7 +1135,12 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
     map_story(req,story,len(rows))
     manual_plan=None
     from banana_mv.film_act import split_act_commissions, split_act_native, split_clip_commissions
-    if req['auto_director']:
+    if rough_kitchen:
+        from banana_mv.film_kitchen import rough_cue_plan
+        req.update(manual_h3=False, fixed_reference_version=0)
+        manual_plan = rough_cue_plan(req, menu, shared, len(rows),
+                                     req.get('project_name') or '新短片', maximum)
+    elif req['auto_director']:
         req['manual_h3']=False  # Even a user-authored ACT outline MUST reach the 9B writer.
         # Director mode: Python dispatches immutable ACT commissions and one
         # shared reference/world table. The 9B local WRITER alone converts each
@@ -1211,7 +1257,9 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             # reference table lives alongside local segment commissions.
             job['shared_setup']=manual_plan['shared_setup']
             job['title']=manual_plan['title']
-            if req.get('authored_act_commissions'):
+            if rough_kitchen:
+                job['timeline_source'] = 'rough_cue'
+            elif req.get('authored_act_commissions'):
                 job['timeline_source'] = 'authored_acts'
             else:
                 job['timeline_source']='authored_clips' if req.get('authored_clip_commissions') else 'manual_native_h3'
@@ -1222,8 +1270,10 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             attempt = new_attempt(menu, maximum)
             if native_kitchen:
                 attempt['native_h3'] = True
+            if rough_kitchen and req.get('kitchen_estimated'):
+                attempt['estimated'] = True
             attempt['clips'] = list(range(len(job['segments'])))
-            job['kitchen'] = {'dishes': [{'attempts': [attempt]}], 'auto_first_assembly': True}
+            job['kitchen'] = {'dishes': [{'attempts': [attempt]}], 'auto_first_assembly': not rough_kitchen}
         if prompt_test:
             job['prompt_test'] = True
             job['note'] = '模擬製片；H3 未提交，沒有影片或實際尾幀。'

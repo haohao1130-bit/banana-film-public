@@ -1,6 +1,7 @@
 """Project-scoped dish auditions on the existing Film renderer."""
 import json
 import math
+import re
 import threading
 
 from banana_mv import film, server as app
@@ -21,12 +22,49 @@ def adopted(job):
             for index in dish['attempts'][dish['selected']]['clips']]
 
 
-def resolve_seconds(menu, seconds):
+def resolve_seconds(menu, seconds, *, cap=None):
     """'auto' 交給蕉彌估算；其餘照使用者選的秒數。回傳 (秒數, 是否估算)。"""
     if seconds == 'auto':
         from banana_mv.teppan_timing import estimate_menu
-        return estimate_menu(menu)['seconds'], True
+        estimate = estimate_menu(menu) if cap is None else estimate_menu(menu, cap)
+        return estimate['seconds'], estimate['source'] == 'estimate' if cap is not None else True
     return seconds, False
+
+
+_ROUGH_CONTINUATION = re.compile(
+    r'^(?:(?:蕉彌|蕉猿)[\s，、：:,]*)?(?:(?:幫我|請|我要|我們|那就|那我們)\s*)?'
+    r'(?:續拍|接拍|接著拍|(?:延續|接續|接著|接)\s*(?:剛才|剛剛|上一段|上段|前一段)|'
+    r'(?:從|沿用)\s*(?:上一段|上段|剛才|剛剛)(?:的)?(?:接|尾幀|結尾|動作))')
+
+
+def rough_cue_text(menu, *, allow_continuation=False):
+    if not isinstance(menu, str) or not 1 <= len(menu.strip()) <= 30000:
+        raise ValueError('請輸入粗 CUE，最多 30000 字。')
+    menu = menu.strip()
+    if re.match(r'(?i)(?:```[^\n]*\n\s*)?(?:subject_definitions\s*:|===\s*CLIP\s+\d+)', menu):
+        raise ValueError('請使用完整的 H3 六欄格式。')
+    if not allow_continuation and _ROUGH_CONTINUATION.match(menu):
+        raise ValueError('請先採用上一段毛片，再送出續拍。')
+    return menu
+
+
+def rough_cue_plan(request, menu, shared, image_count, title, seconds):
+    from banana_mv.teppan_timing import clip_windows, fit_segments
+
+    windows = [5] if seconds == 5 else clip_windows(seconds, request['segment_seconds'])
+    rows, _ = fit_segments([{'brief': menu, 'mode': 'story'}], windows, request['segment_seconds'])
+    if len(rows) != len(windows):
+        raise ValueError('這份粗 CUE 無法依片長分段，請在動作間加上句號或縮短片長。')
+    for row in rows:
+        row['brief'] = '當段劇情（原稿未指定鏡頭或切點，依動作與台詞安排分鏡）：\n' + row['brief']
+    # Keep Python's delivery frames, including a six-second window off the H3 grid.
+    validation = dict(request, python_clip_windows=True, authored_clip_commissions=True)
+    plan = film.validate_plan(json.dumps({'title': title, 'shared_setup': shared, 'segments': rows},
+                                        ensure_ascii=False), validation, image_count)
+    film.validate_planned_duration(plan, request)
+    for segment in plan['segments']:
+        segment['authored_clip_commission'] = True
+    return plan
 
 
 def authored_act_plan(request, menu, shared, image_count, title):
@@ -95,9 +133,12 @@ def prepare(job, cfg, originals):
         attempt['native_h3'] = True
         return
     shared = job.get('shared_setup') or job['request'].get('kitchen_shared_setup', '').strip()
-    act_plan = None if native else authored_act_plan(
+    rough = request.get('teppan_rough_cue')
+    act_plan = None if native or rough else authored_act_plan(
         request, attempt['menu'], shared, len(originals), job['title'])
     if not job['segments']:
+        if rough:
+            raise ValueError('粗 CUE 缺少 Python 排定的第一道拍攝委託。')
         shared = job['request'].get('kitchen_shared_setup', '').strip()
         if len(attempts) > 1:
             request['prompt'] = '\n\n'.join(filter(None, (shared, attempt['menu'])))
@@ -119,6 +160,9 @@ def prepare(job, cfg, originals):
     if native:
         plan = native_plan(job, request, native, originals, job['title'])
         attempt['native_h3'] = True
+    elif rough:
+        plan = rough_cue_plan(request, attempt['menu'], shared, len(originals),
+                               job['title'], attempt['seconds'])
     elif act_plan:
         plan = act_plan
     elif explicit:
@@ -148,14 +192,14 @@ def prepare(job, cfg, originals):
             menu_opening = dict(segment, director_plan={'event': attempt['menu']})
             if opens_with_cut(job, menu_opening):
                 segment['starts_with_cut'] = True
-        segment['authored_clip_commission'] = request['authored_clip_commissions']
+        segment['authored_clip_commission'] = bool(rough or request['authored_clip_commissions'])
         cursor += segment['frames']
     attempt['clips'] = list(range(first_index, first_index + len(plan['segments'])))
     job['segments'].extend(plan['segments'])
     job['duration'] = cursor / FPS
 
 
-def update(body, action):
+def update(body, action, *, rough_kitchen=False):
     if not app.GPU_LOCK.acquire(blocking=False):
         raise ValueError('鐵板正在使用中，請等這次生成完成。')
     started = False
@@ -187,6 +231,9 @@ def update(body, action):
             app.write_state(job)
             return job
 
+        rough = bool(job['request'].get('teppan_rough_cue'))
+        if action in ('append', 'repeat') and rough != rough_kitchen:
+            raise ValueError('請從原本的鐵板燒模式開拍。')
         serving = action == 'serve'
         if serving:
             if any('selected' not in dish for dish in dishes):
@@ -202,7 +249,10 @@ def update(body, action):
             seconds = body.get('seconds')
             if not isinstance(text, str) or not 1 <= len(text.strip()) <= 30000:
                 raise ValueError('請輸入菜單，最多 30000 字。')
-            seconds, estimated = resolve_seconds(text, seconds)
+            if rough:
+                text = rough_cue_text(text, allow_continuation=action == 'append' and bool(adopted(job)))
+            cap = job['request']['segment_seconds'] if rough else None
+            seconds, estimated = resolve_seconds(text, seconds, cap=cap)
             if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 5 <= seconds <= 300:
                 raise ValueError('每道菜長度需介於 5–300 秒。')
             prior_frames = sum(job['segments'][i]['frames'] for i in adopted(job))
@@ -215,7 +265,7 @@ def update(body, action):
                 current['attempts'].append(attempt)
             else:
                 dishes.append({'attempts': [attempt]})
-            if job['request'].get('teppan_h3_27b'):
+            if job['request'].get('teppan_h3_27b') and not rough:
                 # This is a new, user-authored kitchen order, not the versioned
                 # storyboard confirmed through storyboard-cook. Retain the
                 # existing legacy new/repeat workflow without misusing the
@@ -228,6 +278,8 @@ def update(body, action):
             queue = app.backend.comfy(cfg, '/queue')
             if queue.get('queue_running') or queue.get('queue_pending'):
                 raise ValueError('ComfyUI 還有工作，請稍後再開拍。')
+            if rough:
+                prepare(job, cfg, originals)
             originals, _, _ = film.inputs(job, cfg)
         job.update(status='assembling' if serving else 'planning_story')
         job.pop('error', None)

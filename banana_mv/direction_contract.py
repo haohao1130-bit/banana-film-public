@@ -93,6 +93,10 @@ def authored_dialogue(brief, shared):
     locked_rows = re.findall(r'(?m)^[ \t]*指定對白[：:][ \t]*([^\r\n]+)', brief) if actions or '當段劇情（原稿未指定鏡頭或切點' in brief else []
     if locked_rows:
         brief = '\n'.join(locked_rows)
+    elif re.search(r'(?m)^指定具名對白[：:]', brief):
+        # Named imports have a separate exact-name lock. Do not infer a
+        # picture from a substring of the speaker's name in the action.
+        return []
     elif actions:
         brief = '\n'.join(actions)
     locks, after_quote = [], 0

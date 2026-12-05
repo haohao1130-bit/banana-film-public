@@ -99,7 +99,7 @@ def native_h3_clips(menu, dish_seconds, cap=DEFAULT_CAP):
 
     - 一整段以 subject_definitions: 開頭 → 單段，秒數取這道菜的秒數（最多 cap）。
     - === CLIP 1 (10s) === 分段，且每段都是六欄全咒 → 照使用者標的秒數。
-    粗 CUE（一般文字）一律回傳 None，交給 9B 展開。
+    粗 CUE（一般文字）一律回傳 None，由呼叫端處理。
     """
     if not isinstance(menu, str):
         return None
@@ -172,7 +172,8 @@ def estimate_menu(menu, cap=DEFAULT_CAP, *, strict_cap=False):
             seconds = (speech / SPEECH_CHARS_PER_SECOND + LINE_REACTION_SECONDS * len(lines)
                        + ACTION_SECONDS * len(actions))
             source = 'estimate'
-        seconds = min(300.0, max(6.0, seconds))
+        minimum = 5.0 if cap == 5 else 6.0
+        seconds = min(300.0, max(minimum, seconds))
         windows = clip_windows(seconds, cap)
         seconds = sum(windows)
     return {'seconds': round(seconds, 3), 'windows': windows, 'clips': len(windows),

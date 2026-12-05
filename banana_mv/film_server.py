@@ -111,8 +111,8 @@ class Handler(app.Handler):
                     cap = body.get('segment_seconds')
                     if cap is None:
                         return self.send_json(estimate_menu(body.get('menu')))
-                    if type(cap) is not int or cap not in (6, 10, 15):
-                        raise ValueError('每段上限請選 6、10 或 15 秒。')
+                    if type(cap) is not int or cap not in (5, 6, 10, 15):
+                        raise ValueError('每段上限請選 5、6、10 或 15 秒。')
                     return self.send_json(estimate_menu(body.get('menu'), cap, strict_cap=True))
                 if action == 'start':
                     defaults = {'sampling_steps': 6, 'rewriter_thinking': True, 'width': 854,
