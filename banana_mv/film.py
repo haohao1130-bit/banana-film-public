@@ -774,6 +774,17 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
             'between the speaker and the line, because H3 voices a line with the nearest preceding (Sx). '
             'The continuation picture has no speaking identity. Preserve the authored actor performing each action.'
         )
+    if model_writer and req.get('teppan_h3_27b') and req['sound_mode'] != 'ambient':
+        from film_v2.teppan_h3 import named_dialogue
+        if named := named_dialogue(brief):
+            task['authored_named_dialogue'] = named
+            task['named_dialogue_contract'] = (
+                'Keep the source name immediately after <Subject N> is in subject_definitions, then a comma '
+                'and the English description. Use that same subject in the shot, preserve any established picture '
+                'or S voice binding, and express the listed delivery as English before <d>. Copy every line verbatim. '
+                'The lock restates the action; do not repeat it as another line. Never equate an ambiguous alias '
+                'with another character or assign an existing S voice based on the subject number.'
+            )
     task['genres']=[GENRES[g] for g in req.get('genres',[])]
     if motion_prefix(job, seg):
         task['motion_context']='The first five render frames continue the preceding clip and are trimmed before delivery. Continue its motion into this local event; do not replay the previous event. Context is not another actor or numbered Picture reference.'
@@ -822,6 +833,10 @@ def write_prompt(cfg,job,seg,originals,tail=None,correction=None,base=None,dest=
                 from banana_mv.direction_contract import last_complete_h3, validate_h3_sections
                 validate_h3_sections(last_complete_h3(_text(raw).strip()))
             normalized = normalize_prompt(raw,len(refs)+int(bool(deferred_tail)))
+            if model_writer and req.get('teppan_h3_27b'):
+                from film_v2.teppan_h3 import translate_visual_terms, validate_voice_codes
+                validate_voice_codes(normalized, brief, locks)
+                normalized = translate_visual_terms(normalized, job, seg)
             if continuity:
                 normalized = teppan_notebook.imprint(normalized, continuity)
             if req.get('teppan_h3_27b') and locks:

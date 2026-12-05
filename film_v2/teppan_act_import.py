@@ -38,11 +38,39 @@ SPEAKER = re.compile(r'^[ \t]*(S[1-8])(?=\W|$)', re.I)
 SPOKEN = re.compile(r'(?:說|問|詢問|開口|答)[ \t]*[：:][ \t]*$')
 QUOTE = re.compile(r'^「([^」]+)」[。！!？?]?$')
 
-def _spoken(part):
+_PERSON = r'[\u3400-\u9fff・·]{2,12}'
+_NAMED_CUE = re.compile(
+    rf'^(?:[-*•]\s*)?(?P<name>{_PERSON})\s*(?:[（(](?P<delivery>[^）)\n]{{1,32}})[）)])?'
+    r'\s*[：:]\s*(?:「(?P<line>[^」]+)」[。！!？?]?|(?P<plain>[^「」]+))?$')
+_METADATA = re.compile(r'畫面|場景|音效|音樂|配樂|環境音|運鏡|鏡頭|動作|銜接|旁白|說明|對白|台詞|字幕|時間|轉場|特效')
+_DELIVERY = re.compile(r'聲|語氣|說|問|喊|哭|笑|呢喃|哽咽|口吻|耳語|低語')
+_FIXED_CAST = re.compile(r'(?m)^[ \t]*【固定角色設定】[ \t]*[：:]?')
+
+
+def import_setup(intro):
+    """Keep fixed cast after title/runtime and before the first scene heading."""
+    first_chapter = CHAPTER.search(intro)
+    intro = intro[:first_chapter.start()] if first_chapter else intro
+    intro = intro.strip()
+    if re.match(r'^【(?:共同設定|共用設定)】', intro):
+        return intro
+    match = _FIXED_CAST.search(intro)
+    return intro[match.start():].strip() if match else ''
+
+
+def _cast_names(shared):
+    # Collect exact labels only. A slash-separated alias remains a separate
+    # source label and is never silently linked to another picture or role.
+    return set(re.findall(
+        rf'(?m)^[ \t]*(?:[-*•]|\d+[.、）)]|[①-⑳])?[ \t]*(?:S[1-8]\s*[=＝：:]?\s*)?'
+        rf'(?:【)?({_PERSON})(?:】|[ \t]*[：:（(=＝]|[ \t]*$)', shared))
+
+
+def _spoken(part, names=()):
     role = None
     waiting = None
+    dialogue_block = False
     locked = []
-    # Inline source stage directions stay unchanged; only add exact speaker locks.
     audio = re.compile(r'^\s*Audio\s*[：:]\s*\[\s*((?:S[1-8]|NPC\d+))\s*[｜|][^\]]*\]\s*「([^」]+)」', re.I | re.M)
     for match in audio.finditer(part):
         entry = dict(role=match[1].upper(), line=match[2])
@@ -50,15 +78,42 @@ def _spoken(part):
             locked.append(entry)
     for line in (line.strip() for line in part.splitlines() if line.strip()):
         if waiting and (quote := QUOTE.fullmatch(line)):
-            locked.append(dict(role=waiting, line=quote[1]))
+            locked.append(dict(waiting, line=quote[1]))
         waiting = None
         explicit = SPEAKER.match(line)
         if explicit:
-            role = explicit[1].upper()
-        if direct := re.fullmatch(r'(S[1-8]|NPC\d+)[ \t]*(?:[（(][^）)\n]+[）)])?[ \t]*[：:][ \t]*「([^」]+)」', line, re.I):
+            role = {'role': explicit[1].upper()}
+        if direct := re.fullmatch(r'(S[1-8]|NPC\d+)(?:\s*[（(][^）)\n]+[）)])?\s*[：:]\s*「([^」]+)」', line, re.I):
             locked.append(dict(role=direct[1].upper(), line=direct[2]))
-        elif role and SPOKEN.search(line):
+            continue
+        if re.fullmatch(r'(?:台詞|對白)[：:]', line):
+            dialogue_block = True
+            continue
+        named = _NAMED_CUE.fullmatch(line)
+        delivery_cue = named and _DELIVERY.search(named['delivery'] or '')
+        if (named and not _METADATA.search(named['name']) and (named['name'] in names or delivery_cue)
+                and (not named['plain'] or delivery_cue or dialogue_block)):
+            role = {'name': named['name'], 'delivery': named['delivery'] or ''}
+            spoken = named['line'] or (named['plain'] or '').strip()
+            if spoken:
+                locked.append(dict(role, line=spoken))
+            else:
+                waiting = role
+            continue
+        dialogue_block = False
+        if SPOKEN.search(line):
+            # Prefer a unique, explicitly named speaker in the local speech
+            # clause. Pronoun-only cues can reuse the immediately known actor.
+            local = re.split(r'[，,。；;]', line)[-1]
+            nearby = [name for name in names if local.startswith(name)]
+            if len(nearby) == 1:
+                role = {'name': nearby[0], 'delivery': local[len(nearby[0]):].rstrip('：:')}
+            elif nearby or not (explicit or re.match(r'^(?:他|她|它)(?!們)', local)):
+                if not explicit:
+                    role = None
             waiting = role
+        elif not QUOTE.fullmatch(line) and not explicit:
+            role = None
     return locked
 
 
@@ -88,7 +143,7 @@ def _stamp(value):
     whole, frac = divmod(secs, 1000)
     return f'{mins:02d}:{whole:02d}' + (f'.{frac:03d}'.rstrip('0') if frac else '')
 
-def parse(story, cap, previous=(), default_length=None):
+def parse(story, cap, previous=(), default_length=None, shared_setup=''):
     if trailer := SCRIPT_TAIL.search(story):
         story = story[:trailer.start()]
     rows = script_rows(story)
@@ -96,6 +151,7 @@ def parse(story, cap, previous=(), default_length=None):
         # Standalone timed shots form one ACT. Its window comes from their original clock.
         story = 'ACT01\n' + story
         rows = script_rows(story)
+    names = _cast_names(shared_setup)
     chinese = bool(rows and rows[0].re is PART)
     if not rows:
         raise ValueError('請從 ACT01 開始貼逐鏡稿。')
@@ -158,7 +214,7 @@ def parse(story, cap, previous=(), default_length=None):
             right = r[1] if r and r[1] is not None else round(left+(bound-left)/(j-i), 3)
             if not prior <= left < right <= length or right > bound or (r is None and bound <= left):
                 raise ValueError(f'ACT{no:02d} SHOT {i+1:02d} 時間重疊、倒退或超出段尾。')
-            spoken = _spoken(part)
+            spoken = _spoken(part, names)
             shots.append({'action':part, 'camera':'依原稿的景別與運鏡，不另加鏡頭。',
                           'cut':f'{_stamp(left)}–{_stamp(right)}（段內）', 'spoken':spoken})
             prior = right

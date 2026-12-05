@@ -7,6 +7,12 @@ const {chromium} = require('playwright');
 const first = '西索正在跳鋼管舞，他現在抓著鋼管緩緩往上。';
 const second = '接著上一段，西索開始慢慢在鋼管上轉圈然後慢慢落下。';
 const shared = '@圖片1=西索=S1';
+const naturalScript = '座敷童子的福報飯\n片長：180 秒\n【固定角色設定】\n老爺爺：灰袍\n座敷童子：短髮\n第一幕：相遇\n' +
+  Array.from({length: 18}, (_, i) => {
+    const clock = n => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+    return '片段' + String(i + 1).padStart(2, '0') + '（' + clock(i * 10) + '～' + clock((i + 1) * 10) +
+      '）\n小女孩（輕聲）：有人……可以給我一點吃的嗎？\n';
+  }).join('') + '【全片AI影片生成限制】\n3D 動畫。';
 const shots = '【SHOT 01｜00:00–00:02.5】\n西索握住鋼管。\nSHOT 02 (00:02.5–00:06)\n西索向上爬。';
 
 (async () => {
@@ -65,7 +71,14 @@ const shots = '【SHOT 01｜00:00–00:02.5】\n西索握住鋼管。\nSHOT 02 (
     });
 
     await page.goto('http://teppan.test/teppan.html');
-    await page.click('#native-mode');
+    for (const manual of [false, true]) {
+      if (manual) await page.click('#native-mode');
+      await page.fill('#menu', naturalScript);
+      await page.click('#cook');
+      await page.waitForFunction(() => document.querySelector('#feedback').textContent.includes('Import received'));
+      assert.equal(imports.at(-1).story, naturalScript);
+      assert.equal(imports.at(-1).action, 'import_script');
+    }
     await page.fill('#menu', second);
     await page.click('#native-start');
     assert.match(await page.locator('#feedback').textContent(), /請先採用上一段毛片/);
@@ -74,7 +87,7 @@ const shots = '【SHOT 01｜00:00–00:02.5】\n西索握住鋼管。\nSHOT 02 (
     await page.fill('#menu', shots);
     await page.click('#cook');
     await page.waitForFunction(() => document.querySelector('#feedback').textContent.includes('Import received'));
-    assert.equal(imports[0].story, shots);
+    assert.equal(imports.at(-1).story, shots);
     assert.deepEqual(writes, []);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await page.setInputFiles('#image-picker', {name: 'hisoka.png', mimeType: 'image/png', buffer: png});

@@ -505,7 +505,7 @@ def begin(root, body, gpu_lock):
         if existing and existing['state'] == 'writing' and existing.get('previous'):
             existing = dict(existing['previous'], error='新版沒寫成，保留原稿。寫稿已中斷。')
         if action == 'import_script':
-            from film_v2.teppan_act_import import DIVIDER, SCRIPT_TAIL, script_rows, parse
+            from film_v2.teppan_act_import import DIVIDER, SCRIPT_TAIL, import_setup, script_rows, parse
             from film_v2.teppan_specs import cap_for_width
             raw = body.get('story')
             settings = dict(body['settings'])
@@ -528,8 +528,8 @@ def begin(root, body, gpu_lock):
                               for k in ('aspect','width','sampling_steps','image_slots','mode','sound_mode','kitchen_shared_setup')):
                 raise ValueError('續匯入前請保持同一桌的拍攝設定與角色圖。')
             if first and not append:
-                intro = raw[:first.start()].strip()
-                if re.match(r'^【(?:共同設定|共用設定)】', intro):
+                intro = import_setup(raw[:first.start()])
+                if intro:
                     settings['kitchen_shared_setup'] = '\n\n'.join(dict.fromkeys(
                         x for x in [settings['kitchen_shared_setup'], intro] if x))
             source = re.sub(r'\n[ \t]*`{3}\s*$', '', raw.strip())
@@ -538,7 +538,8 @@ def begin(root, body, gpu_lock):
                 settings['kitchen_shared_setup'] = '\n\n'.join(dict.fromkeys(
                     x for x in [settings['kitchen_shared_setup'], global_notes] if x))
             prior = current['windows'] if append else []
-            windows, acts = parse(source, cap, prior, picked if picked in (5, 10, 15) and picked <= cap else None)
+            windows, acts = parse(source, cap, prior, picked if picked in (5, 10, 15) and picked <= cap else None,
+                                  shared_setup=settings['kitchen_shared_setup'])
             windows = prior + windows
             settings['segment_seconds'] = next(n for n in (5, 10, 15)
                                                 if max(row['end']-row['start'] for row in windows) <= n)
@@ -654,7 +655,11 @@ def build_request(plan):
             else:
                 lines.append(f"鏡頭 {number}｜動作：{action}｜運鏡：{shot['camera']}｜切點：{shot['cut']}")
             for spoken in shot.get('spoken', []):
-                lines.append(f"指定對白：{spoken['role']}：「{spoken['line']}」")
+                if 'name' in spoken:
+                    delivery = f"（{spoken['delivery']}）" if spoken['delivery'] else ''
+                    lines.append(f"指定具名對白：{spoken['name']}{delivery}：「{spoken['line']}」")
+                else:
+                    lines.append(f"指定對白：{spoken['role']}：「{spoken['line']}」")
         if hints and plan['settings'].get('sound_mode') != 'ambient':
             # The user's named action is the authority; the model may paraphrase
             # or omit the actor name inside a prose camera direction.

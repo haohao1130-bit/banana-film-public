@@ -3,6 +3,7 @@
 The entire batch is written and checked before cast fitting or H3 generation.
 A failed stage never falls back to the 9B rewrite node.
 """
+from collections import Counter
 import base64
 import hashlib
 import io
@@ -17,7 +18,7 @@ from banana_mv.scene_state import atomic_json
 from film_v2 import teppan_agent as agent
 
 
-WRITER_ID = 'bonsai27b-h3-batch-v1'
+WRITER_ID = 'bonsai27b-h3-batch-v2'
 _CJK = re.compile(r'[\u2e80-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _DIALOGUE = re.compile(r'<d>(.*?)</d>', re.S | re.I)
 _SHOT = re.compile(r'^[ \t]*\[Shot[ \t]+([0-9]+)\]', re.M)
@@ -32,6 +33,12 @@ _AUDIO_DIALOGUE = re.compile(
     r'Audio\s*[：:]\s*\[\s*(S[1-8]|NPC[0-9]+)\s*[｜|][^\]]*\]\s*「([^」]+)」',
     re.I,
 )
+_NAMED_DIALOGUE = re.compile(
+    r'(?m)^指定具名對白[：:]([^（：:\n]+)(?:（([^）\n]+)）)?[：:]「([^」\n]+)」')
+_EXACT_NAME = re.compile(r'^\s*<Subject (\d+)>\s*(?:is\s+|[—:]\s*)([\u3400-\u9fff・·]{2,12})(?=[\s,，:：;；.]|$)', re.M)
+_VOICE = re.compile(r'\((S\d+)\)', re.I)
+_ROLE_CODE = re.compile(r'(?<![A-Za-z0-9])S\d+(?![A-Za-z0-9])', re.I)
+_SUBJECT_TAG = re.compile(r'<Subject (\d+)>', re.I)
 _H3_SHOT_BODY = re.compile(
     r'^[ \t]*detailed_description[ \t]*:[ \t]*(.*?)^[ \t]*overall_soundscape[ \t]*:',
     re.M | re.S,
@@ -62,6 +69,9 @@ def rewrite_bonsai(_cfg, system, parts, request_id):
         'Directions and cinematography must be in English. Keep Chinese only where '
         'it is an explicitly commissioned spoken line inside <d>...</d>, or an '
         'established character proper name; never silently translate or omit dialogue. '
+        'Translate prop and dish names into concrete English visuals in every field outside <d>. '
+        'Subject numbers, Picture numbers, and authored S voice IDs are independent. '
+        'For example, <Subject 1> (S7) says is valid for S7. Do not also write S1 or duplicate bare S codes. '
         'The local task seconds override any obsolete total-second wording in the '
         'approved commission. Picture indices in the request have already been mapped '
         'by Python; do not shift them again. <Picture 1> when marked as a future '
@@ -104,9 +114,10 @@ def complete_bonsai(system, parts):
 
 def _known_names(job, seg, prompt=''):
     fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
-    names = {m.group(1) for m in re.finditer(
+    names = {entry['name'] for entry in named_dialogue(seg['director_plan']['event'])}
+    names.update(m.group(1) for m in re.finditer(
         r'(?m)^\s*<Picture\s+\d+>\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
-    )}
+    ))
     names.update(m.group(1) for m in re.finditer(
         r'(?m)^\s*S[1-8]\s*[=＝]\s*([^，,：:\s。；;=＝]+)', fixed
     ))
@@ -217,16 +228,128 @@ def pin_imported_dialogue(prompt, locks, event=''):
     return prompt[:body.start(1)] + ''.join(chunks) + block[cursor:] + prompt[body.end(1):]
 
 
+def named_dialogue(event):
+    source = re.split(r'(?m)^段尾接續[：:]', event, maxsplit=1)[0]
+    return [{'name': name, 'delivery': delivery, 'line': line}
+            for name, delivery, line in _NAMED_DIALOGUE.findall(source)]
+
+
+def translate_visual_terms(prompt, job, seg):
+    """Translate an exact authored dish name in visual prose, retaining its spoken form."""
+    fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
+    term = '七福豐收飯'
+    if term not in fixed and term not in seg['director_plan']['event']:
+        return prompt
+    # Split around complete dialogue tags so spoken text is never rewritten.
+    pieces = re.split(r'(<d>.*?</d>)', prompt, flags=re.S | re.I)
+    for i in range(0, len(pieces), 2):
+        pieces[i] = pieces[i].replace(term, 'seven-blessing harvest rice')
+    return ''.join(pieces)
+
+
+def validate_voice_codes(prompt, event, locks=()):
+    """Catch contradictory S codes before the imported dialogue repair can mask them."""
+    from banana_mv.direction_contract import _definition_rows, _line_key, _SENTENCE_BREAK, _TAGGED
+    prose = _DIALOGUE.sub('', prompt)
+    declarations = _definition_rows(prose.split('summary:', 1)[0])
+    codes = {}
+    for subject, row in declarations.items():
+        found = {code.upper() for code in _ROLE_CODE.findall(row)}
+        if len(found) > 1:
+            raise ValueError(f'<Subject {subject}> 有互相矛盾的角色代號：' + '、'.join(sorted(found)))
+        if found:
+            codes[subject] = found.pop()
+
+    for subject, code in _TAGGED.findall(prose):
+        if codes.setdefault(subject, code.upper()) != code.upper():
+            raise ValueError(f'<Subject {subject}> 的角色代號矛盾：{codes[subject]} 與 {code}。')
+
+    known = {}
+    for role, line in _scripted_lines(event) + [(lock.get('role'), lock['line']) for lock in locks]:
+        if role and re.fullmatch(r'S[1-8]', role):
+            known.setdefault(_line_key(line), set()).add(role)
+    body = _H3_SHOT_BODY.search(prompt)
+    if not body:
+        return
+    block = body[1]
+    for match in _DIALOGUE.finditer(block):
+        context = _SENTENCE_BREAK.split(block[:match.start()].rstrip())[-1]
+        tags = list(_VOICE.finditer(context))
+        if not tags:
+            continue
+        # Compare the actual voice with codes in its speech cue, excluding
+        # earlier comma-separated actions that may refer to another actor.
+        voice = tags[-1][1].upper()
+        before_voice = context[:tags[-1].start()].rstrip()
+        lead = re.split(r'[,，;；]', before_voice)[-1]
+        subject = _SUBJECT_TAG.findall(lead)
+        mentioned = {code.upper() for code in _ROLE_CODE.findall(lead)}
+        if len(subject) == 1 and subject[0] in codes:
+            mentioned.add(codes[subject[0]])
+        expected = known.get(_line_key(_LANGUAGE_LABEL.sub('', match[1])), set())
+        if len(expected) == 1:
+            mentioned.update(expected)
+        if mentioned - {voice}:
+            raise ValueError('說話者角色代號矛盾：' + '、'.join(sorted(mentioned | {voice}))
+                             + '。請保留原稿的 S 代號，Subject 編號與 S 代號獨立。')
+
+
+def _validate_named_dialogue(prompt, job, seg, entries):
+    from banana_mv.direction_contract import _CAST_LINE, _CAST_ROLE_LINE, _definition_rows, _dialogue_subject, _SENTENCE_BREAK
+    fixed = seg.get('fixed_reference_settings') or job.get('shared_setup') or ''
+    definitions = prompt.split('summary:', 1)[0]
+    subjects = _definition_rows(definitions)
+    labels = _EXACT_NAME.findall(definitions)
+    approved = {}
+    body = _H3_SHOT_BODY.search(prompt)
+    block = body[1] if body else ''
+    for entry in entries:
+        name = entry['name']
+        references = {picture for picture, label in _CAST_LINE.findall(fixed) if label == name}
+        if len(references) > 1:
+            raise ValueError(f'具名講者「{name}」對應多張圖，請明示原稿講者的 S 代號。')
+        roles = {role.upper() for role in re.findall(
+            rf'(?mi)^[ \t]*(S[1-8])[ \t]*[=＝][ \t]*{re.escape(name)}(?=[ \t，,：:（(。]|$)', fixed)}
+        if references:
+            offset = int(job['request'].get('mode') == 'chain' and previous_clip_index(seg) is not None
+                         and not opens_with_cut(job, seg))
+            reference = f'<Picture {int(next(iter(references))) + offset}>'
+            matches = {n for n, row in subjects.items() if set(re.findall(r'<Picture \d+>', row)) == {reference}}
+            roles.update(role.upper() for number, role in _CAST_ROLE_LINE.findall(fixed) if number in references)
+        else:
+            matches = {n for n, label in labels if label == name}
+        if len(matches) != 1 or len(roles) > 1:
+            raise ValueError(f'具名講者「{name}」須有唯一的 <Subject N> 定義並維持原圖與 S 代號綁定。')
+        approved.setdefault(entry['line'], []).append((next(iter(matches)), roles))
+
+    delivered = Counter()
+    for match in _DIALOGUE.finditer(block):
+        line = _LANGUAGE_LABEL.sub('', match[1]).strip()
+        if line not in approved:
+            continue
+        context = block[:match.start()]
+        subject = _dialogue_subject(context)
+        tags = _VOICE.findall(_SENTENCE_BREAK.split(context.rstrip())[-1])
+        if not tags or not any(subject == n and (not roles or tags[-1].upper() in roles)
+                               for n, roles in approved[line]):
+            raise ValueError(f'具名台詞「{line}」講者或原稿 S 代號不符。')
+        delivered[line, subject] += 1
+    expected = Counter((line, subject) for line, bindings in approved.items() for subject, _ in bindings)
+    if delivered != expected:
+        raise ValueError('具名台詞漏掉、重複或改字，請逐字保留並交給原稿講者。')
+
+
 def validate_generated(prompt, job, seg, locks=None):
     """Fail on incomplete or misbound prompts; preserve exact authored speech."""
     from banana_mv import film
 
     validate_h3_sections(prompt)
-    film.validate_film_format(prompt, seg['seconds'], job['request']['sound_mode'], shot_headings_only=True)
     locks = _locked_lines(job, seg) if locks is None else locks
+    event = seg['director_plan']['event']
+    validate_voice_codes(prompt, event, locks)
+    film.validate_film_format(prompt, seg['seconds'], job['request']['sound_mode'], shot_headings_only=True)
     validate_authored_dialogue(prompt, locks)
     # Subject definitions and prose may refer to [Shot N] without declaring a shot.
-    event = seg['director_plan']['event']
     expected = [int(value) for value in _AUTHORED_SHOT.findall(event)]
     body = _H3_SHOT_BODY.search(prompt)
     delivered = [int(value) for value in _SHOT.findall(body[1])] if body else []
@@ -241,6 +364,9 @@ def validate_generated(prompt, job, seg, locks=None):
         if re.search(r'<Subject\s+\d+>[^\n]*<Picture\s+1>', definitions):
             raise ValueError('尾幀 Picture 1 僅供接續，不能指派為角色。')
 
+    named = named_dialogue(event) if job['request']['sound_mode'] != 'ambient' else []
+    if named:
+        _validate_named_dialogue(prompt, job, seg, named)
     _validate_scripted_text_dialogue(prompt, event, locks, job['request']['sound_mode'])
     prose = _DIALOGUE.sub('', prompt)
     for name in sorted(_known_names(job, seg, prompt), key=len, reverse=True):
@@ -265,6 +391,7 @@ def _validate_scripted_text_dialogue(prompt, event, locks, sound_mode):
     # instead of treating it as invented or allowing arbitrary quoted prose.
     from banana_mv.direction_contract import _line_key
     explicit = [] if sound_mode == 'ambient' else [line for _, line in _scripted_lines(event)]
+    named = {entry['line'] for entry in named_dialogue(event)} if sound_mode != 'ambient' else set()
     fixed = [lock['line'] for lock in locks if _CJK.search(lock['line'])]
     exact = {_line_key(line) for line in explicit if _CJK.search(line)} - {_line_key(line) for line in fixed}
     heard = set()
@@ -275,6 +402,8 @@ def _validate_scripted_text_dialogue(prompt, event, locks, sound_mode):
         key = _line_key(line)
         if key in exact:
             heard.add(key)
+        elif line.strip() in named:
+            continue
         elif not any(item in line for item in fixed):
             raise ValueError('27B 產生未經指定的中文台詞；不允許自行新增或翻譯台詞。')
     if exact - heard:

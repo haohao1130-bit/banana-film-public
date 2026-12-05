@@ -81,6 +81,63 @@ class TestTeppanH3(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '中文導演描述'):
             teppan_h3.validate_generated(text, job, job['segments'][0])
 
+    def test_voice_code_conflicts_trigger_writer_retry_before_dialogue_repair(self):
+        from banana_mv import film
+
+        job = self.make_job()
+        job['request'].update(sound_mode='auto', teppan_exact_act_times=True, genres=[],
+                              rewrite_retries=1, h3_validation_version=1)
+        seg = job['segments'][0]
+        line = '先請進來吧。'
+        seg['director_plan']['event'] += f'\n指定對白：S7：「{line}」'
+        valid = prompt(action=f'<Subject 1> (S7) says, <d>[Chinese] {line}</d>.')
+        valid = valid.replace('A named actor appears.', '<Subject 1> is the girl, source role S7.')
+        invalid = valid.replace('<Subject 1> (S7) says', 'S7 小女孩／座敷童子 (S1) says')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guide = root / 'guide.md'
+            guide.write_text('H3 test guide', encoding='utf-8')
+            attempts = []
+            def write(_cfg, _system, parts, _request_id):
+                attempts.append(parts[0][1])
+                return invalid if len(attempts) == 1 else valid
+            result = film.write_prompt({'guides': {'ref': str(guide)}}, job, seg, [],
+                                       dest=root, model_writer=write)
+            self.assertIn('S1、S7', (root / '00_rewrite_rejected_00.txt').read_text(encoding='utf-8'))
+            self.assertIn('角色代號矛盾', attempts[1])
+            self.assertIn(f'<Subject 1> (S7) says, <d>[Chinese] {line}</d>', result)
+        teppan_h3.validate_generated(valid, job, seg)
+        switched = invalid.replace('S7 小女孩／座敷童子 (S1)', 'S6 (S2)').replace('S7', 'S6')
+        with self.assertRaisesRegex(ValueError, 'S2、S6'):
+            teppan_h3.validate_voice_codes(switched, seg['director_plan']['event'].replace('S7', 'S6'))
+        with self.assertRaisesRegex(ValueError, '角色代號矛盾'):
+            teppan_h3.validate_generated(valid.replace('turns toward', '(S2) turns toward')
+                                        .replace('A person (S2)', '<Subject 1> (S2)'), job, seg)
+
+    def test_authored_dish_translation_is_limited_to_visual_prose(self):
+        from banana_mv import film
+
+        job = self.make_job()
+        job['request'].update(sound_mode='auto', genres=[], rewrite_retries=0, h3_validation_version=1)
+        seg = job['segments'][0]
+        line = '這是七福豐收飯。'
+        seg['director_plan']['event'] += f'\n指定具名對白：老爺爺：「{line}」'
+        raw = prompt(action=f'<Subject 1> (S7) says, <d>[Chinese] {line}</d>. The 七福豐收飯 clay pot steams.')
+        raw = raw.replace('A named actor appears.', '<Subject 1> is 老爺爺, holding the 七福豐收飯 clay pot.')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guide = root / 'guide.md'
+            guide.write_text('H3 test guide', encoding='utf-8')
+            result = film.write_prompt({'guides': {'ref': str(guide)}}, job, seg, [], dest=root,
+                                       model_writer=lambda *_: raw)
+        self.assertEqual(result.count('seven-blessing harvest rice clay pot'), 2)
+        self.assertEqual(result.count('七福豐收飯'), 1)
+        self.assertIn(f'<d>[Chinese] {line}</d>', result)
+        with self.assertRaisesRegex(ValueError, '中文導演描述'):
+            teppan_h3.validate_generated(result.replace('clay pot steams', '泥鍋冒蒸氣'), job, seg)
+        seg['director_plan']['event'] = seg['director_plan']['event'].replace('七福豐收飯', '今天的晚飯')
+        self.assertEqual(teppan_h3.translate_visual_terms(raw, job, seg), raw)
+
     def test_extra_shot_rejected(self):
         job = self.make_job()
         with self.assertRaisesRegex(ValueError, '鏡數'):
