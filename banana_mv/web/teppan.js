@@ -596,6 +596,7 @@ function recommendedCap(resolution = $('resolution').value) {
   return Number(resolution) === 720 ? 10 : 15;
 }
 function estimateCap() {
+  if (nativeMode && job?.request?.teppan_rough_cue) return job.request.segment_seconds;
   return selectedSegmentSeconds() ?? recommendedCap(job ? requestResolution(job.request) : undefined);
 }
 function selectedSegmentSeconds() {
@@ -642,7 +643,7 @@ function describeEstimate(result, chosen) {
     return `照拍攝稿：全片 ${result.seconds} 秒，${result.clips} 段（${result.windows.join('／')} 秒）${labels.length ? ' · ' + labels.join(' · ') : ''}。`;
   }
   if (chosen === 'auto') {
-    const lead = {authored: '照拍攝稿', declared: '照菜單寫的全片長度', timecode: '照菜單時間碼'}[result.source] || '這道我看大概';
+    const lead = {authored: '照拍攝稿', declared: '照菜單寫的全片長度', timecode: '照菜單時間碼'}[result.source] || (nativeMode ? '蕉彌估' : '這道我看大概');
     return `老闆，${lead} ${result.seconds.toFixed(1)} 秒，切 ${result.clips} 段（${result.windows.map(w => w.toFixed(1)).join('／')} 秒），約 ${formatWait(result.render_seconds)}出菜。`;
   }
   const windows = clipWindows(chosen, estimateCap());
@@ -650,7 +651,7 @@ function describeEstimate(result, chosen) {
 }
 let estimateTimer, estimateSerial = 0;
 function scheduleEstimate() {
-  if (directorEnabled || nativeMode) {
+  if ((directorEnabled && !nativeMode) || (nativeMode && looksLikeNative($('menu').value))) {
     clearTimeout(estimateTimer);
     estimateSerial++;
     $('estimate').hidden = true;
@@ -1534,7 +1535,7 @@ function render() {
   renderComfyProgress(status, segment);
   renderProductionSummary(status, $('status').textContent, count, clips.length);
 
-  const orderable = nativeMode ? !job && canOrder() : canChat() || (canOrder() && !(pendingOrder && !pendingOrder.hung));
+  const orderable = nativeMode ? (!job || job.request?.teppan_rough_cue) && canOrder() : canChat() || (canOrder() && !(pendingOrder && !pendingOrder.hung));
   $('menu').disabled = !orderable;
   $('cook').disabled = !orderable || (!directorKnown && !nativeMode);
   $('cook').setAttribute('aria-label', nativeMode ? '檢查提示詞' : '送出訊息');
@@ -1543,7 +1544,7 @@ function render() {
     : !canOrder() ? '蕉彌忙著，等這道炒完…'
     : nextAction() === 'repeat' ? '要改整道？在這裡說。只改一段？去「毛片」按「補拍這段」。'
     : '下一道想拍什麼？（換角：＋放圖，打「取代@圖片N」）';
-  if (nativeMode && !job) $('menu').placeholder = '貼 ACT 劇情、逐鏡稿，或完整 H3 六欄';
+  if (nativeMode && !job) $('menu').placeholder = '寫下想拍的動作，或貼 ACT 逐鏡稿／H3 六欄';
   renderNativeMode();
   if ($('menu').disabled) closeMenuMention();
   $('add-image').hidden = Boolean(job) && !canOrder();
@@ -1634,6 +1635,8 @@ async function perform(action, fields = {}) {
       const request = await firstRequest(fields.menu, fields.seconds);
       showFeedback('正在送出第一道菜…');
       updated = await post('film/kitchen/start', request, '送出第一道菜');
+    } else if (action === 'repeat' && job.request?.teppan_rough_cue) {
+      updated = await storyboardPost('native', {id: job.id, action, ...fields}, '手動重拍');
     } else if (['stop', 'resume'].includes(action)) {
       updated = await post('mv/' + action, {id: job.id});
     } else {
@@ -2810,34 +2813,52 @@ function renderNativeMode() {
   $('native-mode').disabled = Boolean(job || pending || restoring || storyboard?.state === 'writing' ||
     storyboardAuto || storyboard?.current?.prompt_test);
   $('native-tip').textContent = nativeMode
-    ? '可貼 ACT 劇情或逐鏡稿，27B 會轉成六欄。已有六欄可直送；送出箭頭不開拍。'
+    ? '可直接寫粗 CUE，開拍時 27B 轉成六欄。已有六欄可直送；送出箭頭只檢查。'
     : looksLikeNative($('menu').value) ? '看起來是 H3 全咒，要切到手動全咒嗎？' : '';
   $('native-tip').hidden = !$('native-tip').textContent;
-  $('native-start').hidden = !nativeMode || Boolean(job);
-  $('native-start').disabled = !nativeMode || Boolean(job) || !canOrder() || !$('menu').value.trim();
+  const roughTable = Boolean(job?.request?.teppan_rough_cue);
+  $('native-start').textContent = roughTable && nextAction() === 'repeat' ? '重拍整道' : '開拍';
+  $('native-start').hidden = !nativeMode || Boolean(job && !roughTable);
+  $('native-start').disabled = $('native-start').hidden || !canOrder() || !$('menu').value.trim();
 }
 $('native-mode').onclick = () => {
   if ($('native-mode').disabled) return;
   nativeMode = !nativeMode;
+  scheduleEstimate();
   showFeedback('');
   saveTable();
   render();
 };
 $('native-start').onclick = () => submitNative('start');
 async function submitNative(action) {
-  if (!nativeMode || job || !canOrder() || storyboard?.state === 'writing' || storyboard?.current?.prompt_test) return;
+  if (!nativeMode || (job && !job.request?.teppan_rough_cue) || !canOrder() || storyboard?.state === 'writing' || storyboard?.current?.prompt_test) return;
   const raw = $('menu').value.trim();
   if (isAiGuide(raw)) return showFeedback('這是給 AI 的教學。請把 AI 回傳的【逐鏡稿】貼到這裡。');
-  if (looksLikeActScript(raw) && !looksLikeNative(raw)) return importActScript(raw);
-  if (!looksLikeNative(raw)) return showFeedback('請貼上 ACT 拍攝稿（有無逐鏡皆可），或完整 H3 六欄。');
+  if (!raw) return;
+  const rough = !looksLikeNative(raw);
+  if (rough && looksLikeActScript(raw)) {
+    if (job) return showFeedback('請另開一桌匯入 ACT 原稿。');
+    return importActScript(raw);
+  }
+  if (job && !rough) return showFeedback('這桌請使用粗 CUE 續拍。');
+  if (job && action === 'validate') {
+    scheduleEstimate();
+    return;
+  }
   pending = true;
   showFeedback('');
   render();
   try {
-    const settings = await firstRequest('', dishSeconds());
-    settings.kitchen_menu = raw;
-    settings.prompt = raw;
-    const result = await storyboardPost('native', {action, settings}, action === 'validate' ? '檢查全咒' : '手動開拍');
+    let body;
+    if (job) {
+      body = {action: nextAction(), id: job.id, menu: raw, seconds: dishSeconds()};
+    } else {
+      const settings = await firstRequest(rough ? raw : '', dishSeconds());
+      settings.kitchen_menu = raw;
+      settings.prompt = raw;
+      body = {action, rough, settings};
+    }
+    const result = await storyboardPost('native', body, action === 'validate' ? '檢查提示詞' : '手動開拍');
     if (action === 'validate') {
       saveTable();
       showFeedback('格式通過：' + result.segments + ' 段，約 ' + Number(result.duration).toFixed(2) + ' 秒。未送 H3。');
@@ -2847,6 +2868,7 @@ async function submitNative(action) {
     pendingOrder = null;
     savePending();
     $('menu').value = '';
+    scheduleEstimate();
     autoGrow();
     localStorage.setItem(storageKey, result.id);
     saveTable();
@@ -2864,8 +2886,8 @@ $('menu-form').onsubmit = event => {
   const menu = $('menu').value.trim();
   if (!menu || !(canOrder() || canChat())) return;
   if (isAiGuide(menu)) return showFeedback('這是給 AI 的教學。請把 AI 回傳的【逐鏡稿】貼到這裡。');
-  if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu);
   if (nativeMode) return submitNative('validate');
+  if (looksLikeActScript(menu) && !looksLikeNative(menu)) return importActScript(menu);
   if (looksLikeNative(menu)) return showFeedback('看起來是 H3 全咒。請切到「手動全咒」再檢查或開拍。');
   if (job && canOrder() && CAST_COMMAND.test(menu)) return castOrder(menu);
   if (!directorKnown) return showFeedback('蕉彌還在連線，這句先留在輸入框。');

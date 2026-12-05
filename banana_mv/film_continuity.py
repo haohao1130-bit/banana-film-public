@@ -89,7 +89,7 @@ def fit_chain5_delivery(job, seg, prefix):
         return False
     # A 5-second Teppan take needs the next render bucket with a five-frame guide.
     req = job.get('request', {})
-    if req.get('kitchen_mode') and (seg['frames'] == 5 * FPS or (
+    if req.get('kitchen_mode') and (seg['frames'] == 5 * FPS or req.get('teppan_rough_cue') or (
             req.get('teppan_h3_27b') and req.get('teppan_exact_act_times'))):
         return False
     legal = 5 + 17 * ((seg['frames'] + prefix - 5) // 17)

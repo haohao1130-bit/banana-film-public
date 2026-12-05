@@ -951,9 +951,18 @@ def declared_film_seconds(story):
     return declared[0]
 
 
-def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
+def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False, rough_kitchen=False):
     req=dict(req)
-    if validate_only and not native_kitchen:
+    req.pop('teppan_rough_cue', None)
+    if rough_kitchen:
+        from banana_mv.film_kitchen import rough_cue_text
+        menu = rough_cue_text(req.get('kitchen_menu'))
+        for key in ('storyboard_version', 'storyboard_continuity', 'verified_teppan_preview',
+                    'teppan_exact_act_times', 'teppan_drama_card', 'teppan_stage_anchor'):
+            req.pop(key, None)
+        req.update(kitchen_mode=True, teppan_h3_27b=True, teppan_rough_cue=True,
+                   prompt=menu, auto_cast_frames=False, cast_fitting=False, rewriter_thinking=False)
+    if validate_only and not (native_kitchen or rough_kitchen):
         raise ValueError('格式預檢僅限鐵板燒手動全咒。')
     if native_kitchen:
         from banana_mv.direction_contract import validate_h3_sections
@@ -986,7 +995,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
                    auto_cast_frames=False, cast_fitting=False, rewriter_thinking=False)
     if prompt_test and not (req.get('teppan_h3_27b') and req.get('kitchen_mode')):
         raise ValueError('試寫只能使用完整的鐵板燒分鏡。')
-    if req.get('teppan_h3_27b') and not (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str)):
+    if req.get('teppan_h3_27b') and not (rough_kitchen or (req.get('kitchen_mode') and isinstance(req.get('storyboard_version'),str))):
         raise ValueError('27B H3 備稿只支援已確認版本的蕉彌鐵板燒分鏡。')
     if req.get('kitchen_mode'):
         shared = req.get('kitchen_shared_setup', '')
@@ -1005,7 +1014,7 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
         req.update(delivery)
         if resolution is not None:
             req['width'] = {480: 854, 576: 1024, 720: 1280}[resolution] if req.get('aspect') == '16:9' else resolution
-        if req.get('max_seconds') == 'auto':
+        if not rough_kitchen and req.get('max_seconds') == 'auto':
             from banana_mv.teppan_timing import estimate_menu
             req['max_seconds'] = estimate_menu(menu)['seconds']
             req['kitchen_estimated'] = True
@@ -1033,10 +1042,13 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             raise ValueError(f'這個解析度每段最多 {max_cap} 秒。')
     dynamic=chunk=='auto'
     if dynamic:chunk=15
+    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in ((5,6,10,15) if req.get('kitchen_mode') else (6,10,15)):raise ValueError('分段秒數不在可用範圍。')
+    if rough_kitchen and selected == 'auto':
+        from banana_mv.film_kitchen import resolve_seconds
+        maximum, req['kitchen_estimated'] = resolve_seconds(menu, selected, cap=chunk)
     minimum_total = 5 if req.get('kitchen_mode') else 6
     if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or not minimum_total<=maximum<=300:
         raise ValueError(f'片長上限為 {minimum_total}–300 秒。')
-    if isinstance(chunk,bool) or not isinstance(chunk,(int,float)) or chunk not in ((5,6,10,15) if req.get('kitchen_mode') else (6,10,15)):raise ValueError('分段秒數不在可用範圍。')
     estimated_storyboard = (req.get('kitchen_mode') and req.get('storyboard_version')
                             and req.get('storyboard_estimated_seconds') is True)
     exact = not estimated_storyboard and (declaration is not None or preference in ('custom', 'selector'))
@@ -1094,7 +1106,12 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
     map_story(req,story,len(rows))
     manual_plan=None
     from banana_mv.film_act import split_act_commissions, split_act_native, split_clip_commissions
-    if req['auto_director']:
+    if rough_kitchen:
+        from banana_mv.film_kitchen import rough_cue_plan
+        req.update(manual_h3=False, fixed_reference_version=0)
+        manual_plan = rough_cue_plan(req, menu, shared, len(rows),
+                                     req.get('project_name') or '新短片', maximum)
+    elif req['auto_director']:
         req['manual_h3']=False  # Even a user-authored ACT outline MUST reach the 9B writer.
         # Director mode: Python dispatches immutable ACT commissions and one
         # shared reference/world table. The 9B local WRITER alone converts each
@@ -1211,7 +1228,9 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             # reference table lives alongside local segment commissions.
             job['shared_setup']=manual_plan['shared_setup']
             job['title']=manual_plan['title']
-            if req.get('authored_act_commissions'):
+            if rough_kitchen:
+                job['timeline_source'] = 'rough_cue'
+            elif req.get('authored_act_commissions'):
                 job['timeline_source'] = 'authored_acts'
             else:
                 job['timeline_source']='authored_clips' if req.get('authored_clip_commissions') else 'manual_native_h3'
@@ -1222,8 +1241,10 @@ def start(req, *, prompt_test=False, native_kitchen=False, validate_only=False):
             attempt = new_attempt(menu, maximum)
             if native_kitchen:
                 attempt['native_h3'] = True
+            if rough_kitchen and req.get('kitchen_estimated'):
+                attempt['estimated'] = True
             attempt['clips'] = list(range(len(job['segments'])))
-            job['kitchen'] = {'dishes': [{'attempts': [attempt]}], 'auto_first_assembly': True}
+            job['kitchen'] = {'dishes': [{'attempts': [attempt]}], 'auto_first_assembly': not rough_kitchen}
         if prompt_test:
             job['prompt_test'] = True
             job['note'] = '模擬製片；H3 未提交，沒有影片或實際尾幀。'

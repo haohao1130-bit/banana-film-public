@@ -284,7 +284,8 @@ def _validate_scripted_text_dialogue(prompt, event, locks, sound_mode):
 def _fingerprint(job, seg, originals, hashes, guide_hash):
     values = {
         'writer': WRITER_ID,
-        'storyboard_version': job['request']['storyboard_version'],
+        'storyboard_version': job['request'].get('storyboard_version'),
+        **({'rough_cue': True} if job['request'].get('teppan_rough_cue') else {}),
         'segment': seg['index'], 'event': seg['director_plan']['event'],
         **({'physical_continuity': seg['physical_continuity']} if seg.get('physical_continuity') else {}),
         **({'drama_card': (job['request']['teppan_drama_card'], job['request'].get('teppan_stage_anchor'))}
@@ -317,7 +318,8 @@ def _unload_verified():
 
 def prepare_all(job, cfg, originals, write_prompt):
     """Prepare every current ACT using one warm 27B session; no GPU work here."""
-    if not job['request'].get('teppan_h3_27b') or not job['request'].get('storyboard_version'):
+    rough = job['request'].get('teppan_rough_cue')
+    if not job['request'].get('teppan_h3_27b') or not (rough or job['request'].get('storyboard_version')):
         raise ValueError('未確認 27B 分鏡版本。')
     if job['request'].get('manual_h3'):
         raise ValueError('手動 H3 模式不應進入 27B 備稿。')
@@ -336,7 +338,7 @@ def prepare_all(job, cfg, originals, write_prompt):
     if not indices or len(set(indices)) != len(indices):
         raise ValueError('27B 備稿缺少有效 ACT 清單。')
     segments = [job['segments'][i] for i in indices]
-    if len(segments) != len(job['segments']):
+    if not rough and len(segments) != len(job['segments']):
         raise ValueError('確認分鏡應一次完整備稿，禁止只交付部分 ACT。')
     if job['request'].get('cast_fitting') or job['request'].get('auto_cast_frames'):
         from banana_mv import cast_refs
@@ -347,6 +349,8 @@ def prepare_all(job, cfg, originals, write_prompt):
             roles = ', '.join(actor['role'] for actor in unbound)
             raise ValueError('27B 整批先備稿暫不支援拍攝中新增角色圖（' + roles +
                              '）。請先替角色綁定圖片，或關閉「定裝補圖／毛片抽圖」後重試。')
+    if rough and indices != list(range(len(job['segments']) - len(segments), len(job['segments']))):
+        raise ValueError('粗 CUE 只可備稿目前新送出的毛片。')
     for seg in segments:
         if seg.get('manual_h3_prompt'):
             raise ValueError('27B 開炒不接受混用手動原生 H3 提示詞。')
@@ -370,7 +374,7 @@ def prepare_all(job, cfg, originals, write_prompt):
             raise ValueError('備稿測試不得引用另一桌的提示詞。')
         preview = app.read_state(preview_id)
         if (not preview.get('prompt_test') or preview.get('status') != 'simulation_ready' or
-                preview['request'].get('storyboard_version') != job['request']['storyboard_version']):
+                preview['request'].get('storyboard_version') != job['request'].get('storyboard_version')):
             raise ValueError('這版的六欄備稿尚未完成或已換版。')
         preview_work = app.job_dir(preview_id)
         preview_originals = [app.backend.safe_child(preview_work, path) for path in preview['sources']['images']]
@@ -461,7 +465,7 @@ def prepare_all(job, cfg, originals, write_prompt):
                 _write_text_atomic(prompt_file, prompt)
                 atomic_json(receipt_file, {
                     'writer': WRITER_ID, 'fingerprint': fingerprint,
-                    'storyboard_version': job['request']['storyboard_version'],
+                    'storyboard_version': job['request'].get('storyboard_version'),
                     'seconds': seg['seconds'], 'frames': seg['frames'],
                     'reference_sha256': hashes,
                 })

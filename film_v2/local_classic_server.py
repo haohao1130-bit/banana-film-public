@@ -120,9 +120,16 @@ class Handler(colab.Handler):
             try:
                 body = self.body_json()
                 action = body.get('action')
-                if action not in ('validate', 'start') or not isinstance(body.get('settings'), dict):
-                    raise ValueError('手動全咒操作格式錯誤。')
-                result = film.start(body['settings'], native_kitchen=True, validate_only=action == 'validate')
+                if action in ('append', 'repeat'):
+                    from banana_mv import film_kitchen
+                    result = film_kitchen.update(body, action, rough_kitchen=True)
+                else:
+                    rough = body.get('rough', False)
+                    if (action not in ('validate', 'start') or type(rough) is not bool
+                            or not isinstance(body.get('settings'), dict)):
+                        raise ValueError('手動全咒操作格式錯誤。')
+                    result = film.start(body['settings'], native_kitchen=not rough,
+                                        rough_kitchen=rough, validate_only=action == 'validate')
                 return self.send_json(result)
             except (OSError, TypeError, ValueError, RuntimeError, KeyError) as error:
                 return self.send_json({'error': str(error)}, 400)
