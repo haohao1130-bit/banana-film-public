@@ -113,6 +113,23 @@ class ActImportTest(unittest.TestCase):
         self.assertIn('原稿未指定鏡頭或切點', last)
         self.assertNotIn('鏡頭 1｜', last)
 
+    def test_standalone_timed_shots_use_the_authored_import(self):
+        story = ('【SHOT 01｜00:00–00:02.5】\n西索握住鋼管。\n'
+                 'SHOT 02 (00:02.5–00:06)\n西索向上爬。')
+        settings = dict(aspect='9:16', width=576, image_slots=[None]*9)
+        with tempfile.TemporaryDirectory() as directory:
+            result = board.begin(Path(directory), dict(action='import_script', table='table01',
+                                 story=story, settings=settings), threading.Lock())
+        current = result['current']
+        self.assertEqual(current['story'], story)
+        self.assertEqual(current['windows'], [{'start': 0, 'end': 6}])
+        self.assertEqual([shot['cut'] for shot in current['acts'][0]['shots']],
+                         ['00:00–00:02.5（段內）', '00:02.5–00:06（段內）'])
+        commission = board.build_request(current)['kitchen_menu']
+        prompt = ('detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\n'
+                  'overall_soundscape:\nQuiet.')
+        self.assertIn('[Shot 2] At 00:02.500, B', pin_imported_cuts(prompt, commission))
+
     def test_h3_uses_authored_cut_starts(self):
         commission = '鏡頭 1｜動作：A｜運鏡：B｜切點：00:00–00:03（段內）\n鏡頭 2｜動作：C｜運鏡：D｜切點：00:03–00:06（段內）'
         prompt = 'detailed_description:\n[Shot 1] A\n[Shot 2] At 00:04.000, B\noverall_soundscape:\nQuiet.'

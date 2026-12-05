@@ -31,12 +31,20 @@ def resolve_seconds(menu, seconds, *, cap=None):
     return seconds, False
 
 
-def rough_cue_text(menu):
+_ROUGH_CONTINUATION = re.compile(
+    r'^(?:(?:蕉彌|蕉猿)[\s，、：:,]*)?(?:(?:幫我|請|我要|我們|那就|那我們)\s*)?'
+    r'(?:續拍|接拍|接著拍|(?:延續|接續|接著|接)\s*(?:剛才|剛剛|上一段|上段|前一段)|'
+    r'(?:從|沿用)\s*(?:上一段|上段|剛才|剛剛)(?:的)?(?:接|尾幀|結尾|動作))')
+
+
+def rough_cue_text(menu, *, allow_continuation=False):
     if not isinstance(menu, str) or not 1 <= len(menu.strip()) <= 30000:
         raise ValueError('請輸入粗 CUE，最多 30000 字。')
     menu = menu.strip()
     if re.match(r'(?i)(?:```[^\n]*\n\s*)?(?:subject_definitions\s*:|===\s*CLIP\s+\d+)', menu):
         raise ValueError('請使用完整的 H3 六欄格式。')
+    if not allow_continuation and _ROUGH_CONTINUATION.match(menu):
+        raise ValueError('請先採用上一段毛片，再送出續拍。')
     return menu
 
 
@@ -242,7 +250,7 @@ def update(body, action, *, rough_kitchen=False):
             if not isinstance(text, str) or not 1 <= len(text.strip()) <= 30000:
                 raise ValueError('請輸入菜單，最多 30000 字。')
             if rough:
-                text = rough_cue_text(text)
+                text = rough_cue_text(text, allow_continuation=action == 'append' and bool(adopted(job)))
             cap = job['request']['segment_seconds'] if rough else None
             seconds, estimated = resolve_seconds(text, seconds, cap=cap)
             if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 5 <= seconds <= 300:

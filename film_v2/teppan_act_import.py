@@ -70,6 +70,13 @@ def _sec(value):
         return _seconds(value)
     return float(value)
 
+def _shot_label(label):
+    label = label.strip()
+    if label.startswith(('(', '（')) and label.endswith((')', '）')):
+        return label[1:-1].strip()
+    return label
+
+
 def _range(label):
     match = RANGE.fullmatch(label)
     if not match:
@@ -85,6 +92,10 @@ def parse(story, cap, previous=(), default_length=None):
     if trailer := SCRIPT_TAIL.search(story):
         story = story[:trailer.start()]
     rows = script_rows(story)
+    if not rows and any(RANGE.fullmatch(_shot_label(shot[2])) for shot in SHOT.finditer(story)):
+        # Standalone timed shots form one ACT. Its window comes from their original clock.
+        story = 'ACT01\n' + story
+        rows = script_rows(story)
     chinese = bool(rows and rows[0].re is PART)
     if not rows:
         raise ValueError('請從 ACT01 開始貼逐鏡稿。')
@@ -117,7 +128,7 @@ def parse(story, cap, previous=(), default_length=None):
         else:
             payloads = [body]
         time_group = 2 if numbered else 1
-        ranges = [_range(h[time_group]) if h[time_group] else None for h in headings] or [None]
+        ranges = [_range(_shot_label(h[time_group])) if h[time_group] else None for h in headings] or [None]
         known = [r for r in ranges if r]
         first = known[0][0] if known else 0
         offset = cursor if cursor and first == cursor else 0

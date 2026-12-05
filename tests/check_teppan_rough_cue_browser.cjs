@@ -7,6 +7,7 @@ const {chromium} = require('playwright');
 const first = '西索正在跳鋼管舞，他現在抓著鋼管緩緩往上。';
 const second = '接著上一段，西索開始慢慢在鋼管上轉圈然後慢慢落下。';
 const shared = '@圖片1=西索=S1';
+const shots = '【SHOT 01｜00:00–00:02.5】\n西索握住鋼管。\nSHOT 02 (00:02.5–00:06)\n西索向上爬。';
 
 (async () => {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH
@@ -16,6 +17,7 @@ const shared = '@圖片1=西索=S1';
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const writes = [];
+    const imports = [];
     let job;
     await page.route('http://teppan.test/**', async route => {
       const url = new URL(route.request().url());
@@ -28,6 +30,13 @@ const shared = '@圖片1=西索=S1';
         return json({seconds: 6, clips: 1, windows: [6], render_seconds: 90, source: 'estimate'});
       }
       if (action === '/api/mv/status') return json(job);
+      if (action === '/api/film/kitchen/storyboard' && route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        if (body.action === 'import_script') {
+          imports.push(body);
+          return route.fulfill({status: 400, json: {error: 'Import received by browser fixture'}});
+        }
+      }
       if (action === '/api/film/kitchen/native') {
         const body = route.request().postDataJSON();
         writes.push(body);
@@ -57,6 +66,16 @@ const shared = '@圖片1=西索=S1';
 
     await page.goto('http://teppan.test/teppan.html');
     await page.click('#native-mode');
+    await page.fill('#menu', second);
+    await page.click('#native-start');
+    assert.match(await page.locator('#feedback').textContent(), /請先採用上一段毛片/);
+    assert.deepEqual(writes, []);
+
+    await page.fill('#menu', shots);
+    await page.click('#cook');
+    await page.waitForFunction(() => document.querySelector('#feedback').textContent.includes('Import received'));
+    assert.equal(imports[0].story, shots);
+    assert.deepEqual(writes, []);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await page.setInputFiles('#image-picker', {name: 'hisoka.png', mimeType: 'image/png', buffer: png});
     await page.click('#open-shared');
@@ -74,6 +93,11 @@ const shared = '@圖片1=西索=S1';
     assert.equal(writes[1].settings.kitchen_menu, first);
     assert.equal(writes[1].settings.kitchen_shared_setup, shared);
     assert.equal(writes[1].settings.image_slots[0], 'hisoka');
+
+    await page.fill('#menu', second);
+    await page.click('#native-start');
+    assert.match(await page.locator('#feedback').textContent(), /請先採用上一段毛片/);
+    assert.deepEqual(writes.map(body => body.action), ['validate', 'start']);
 
     await page.click('#open-footage');
     await page.getByRole('button', {name: '採用片段', exact: true}).click();

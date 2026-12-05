@@ -2767,6 +2767,12 @@ function looksLikeActScript(value) {
   return hasActHeading || (hasAct && (namedShot || timedShot)) ||
     /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:片段|分段|第)[ \t]*\d+[ \t]*段?[ \t]*[（(｜|:：][ \t]*\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至]/im.test(value);
 }
+function looksLikeStandaloneTimedShots(value) {
+  return /^[ \t]*(?:#{1,6}[ \t]+)?(?:【[ \t]*)?(?:SHOT|鏡頭|镜头)[ \t]*\d+[ \t]*(?:[｜|:：][ \t]*)?[（(]?[ \t]*\d+(?::\d+){0,2}(?:\.\d+)?[ \t]*(?:s|秒)?[ \t]*[-–—－~～至][ \t]*(?:\d+(?::\d+){0,2}(?:\.\d+)?|[?？])[ \t]*(?:s|秒)?[ \t]*[）)]?[ \t]*】?[ \t]*\r?$/im.test(value);
+}
+function manualContinuationCue(value) {
+  return /^(?:(?:蕉彌|蕉猿)[\s，、：:,]*)?(?:(?:幫我|請|我要|我們|那就|那我們)\s*)?(?:續拍|接拍|接著拍|(?:延續|接續|接著|接)\s*(?:剛才|剛剛|上一段|上段|前一段)|(?:從|沿用)\s*(?:上一段|上段|剛才|剛剛)(?:的)?(?:接|尾幀|結尾|動作))/.test(value);
+}
 async function importActScript(raw) {
   if (job || pending || restoring || storyboard?.state === 'writing')
     return showFeedback('請在未開拍的桌子匯入 ACT 原稿。');
@@ -2836,11 +2842,14 @@ async function submitNative(action) {
   if (isAiGuide(raw)) return showFeedback('這是給 AI 的教學。請把 AI 回傳的【逐鏡稿】貼到這裡。');
   if (!raw) return;
   const rough = !looksLikeNative(raw);
-  if (rough && looksLikeActScript(raw)) {
+  if (rough && (looksLikeActScript(raw) || looksLikeStandaloneTimedShots(raw))) {
     if (job) return showFeedback('請另開一桌匯入 ACT 原稿。');
     return importActScript(raw);
   }
   if (job && !rough) return showFeedback('這桌請使用粗 CUE 續拍。');
+  if (rough && manualContinuationCue(raw) && (!job || latestDish()?.selected === undefined)) {
+    return showFeedback('請先採用上一段毛片，再送出續拍。');
+  }
   if (job && action === 'validate') {
     scheduleEstimate();
     return;

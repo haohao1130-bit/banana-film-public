@@ -80,6 +80,10 @@ class RoughCueTest(unittest.TestCase):
             self.assertEqual(post('native', check), (200, {
                 'valid': True, 'segments': 1, 'duration': 6.0, 'llm': False}))
             self.assertEqual(set(root.iterdir()), {image, guide})
+            rejected = dict(check, action='start', settings=dict(settings, kitchen_menu=SECOND))
+            status, result = post('native', rejected)
+            self.assertEqual(status, 400)
+            self.assertIn('請先採用上一段毛片', result['error'])
             worker.assert_not_called()
             warm.assert_not_called()
             for cue in (FIRST, SECOND):
@@ -121,6 +125,11 @@ class RoughCueTest(unittest.TestCase):
             app.write_state(job)
             append = {'action': 'append', 'id': job['id'], 'menu': SECOND, 'seconds': 'auto'}
             self.assertEqual(post('native', append)[0], 400)
+            status, result = post('native', dict(append, action='repeat'))
+            self.assertEqual(status, 400)
+            self.assertIn('請先採用上一段毛片', result['error'])
+            self.assertEqual(app.read_state(job['id'])['kitchen']['dishes'], job['kitchen']['dishes'])
+            self.assertEqual(worker.call_count, 1)
             self.assertEqual(post('adopt', {'id': job['id'], 'attempt': 0})[0], 200)
             status, response = post('native', append)
             self.assertEqual(status, 200, response)
